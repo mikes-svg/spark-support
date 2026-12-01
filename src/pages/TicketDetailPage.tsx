@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { doc, getDoc, deleteDoc, updateDoc, collection, query, where, orderBy, onSnapshot, addDoc, serverTimestamp, getDocs, writeBatch, Timestamp } from 'firebase/firestore';
-import { ref, uploadBytes } from 'firebase/storage';
 import { httpsCallable } from 'firebase/functions';
 import { db, storage, functions } from '../lib/firebase';
 import { StatusBadge, PriorityBadge } from '../components/Badges';
@@ -17,7 +16,7 @@ import type { TicketStatus, TicketPriority, Ticket, Profile, RequestType } from 
 import { toDate, localDateTimeMin } from '../lib/dates';
 import { lockedAssigneeIds, assigneeIdsForTypeChange, assigneesAreValid, LAST_MANAGER_MESSAGE } from '../lib/ticketAssignees';
 import { loadRequestTypes, requestTypeNamed, requestTypeChoices } from '../lib/requestTypes';
-import { partitionFiles, ATTACHMENT_HINT, downloadAttachment, downloadAllAttachments } from '../lib/attachments';
+import { partitionFiles, ATTACHMENT_HINT, downloadAttachment, downloadAllAttachments, uploadTicketAttachments } from '../lib/attachments';
 import {
   updateTicketStatus,
   updateTicketPriority,
@@ -314,22 +313,21 @@ export function TicketDetailPage() {
     setUploadError(rejected.length ? `Skipped: ${rejected.join(', ')}. ${ATTACHMENT_HINT}` : '');
     if (accepted.length === 0) return;
     setUploading(true);
-    try {
-      for (const file of accepted) {
-        const fileRef = ref(storage, `attachments/${ticket.id}/${file.name}`);
-        await uploadBytes(fileRef, file);
-      }
-      // Refresh the (gated) attachment list with fresh tokenized URLs.
-      if (functions) {
+    const result = await uploadTicketAttachments(storage, ticket.id, accepted, attachments.map((a) => a.name));
+    if (result.failed.length > 0) {
+      const reasons = result.failed.map((f) => `${f.name}: ${f.reason}`).join(' ');
+      setUploadError(`Upload failed. ${reasons}`);
+    }
+    // Refresh attachment list even on partial success so newly uploaded files appear.
+    if (functions && result.uploaded.length > 0) {
+      try {
         const res = await httpsCallable<{ ticketId: string }, Attachment[]>(functions, 'getTicketAttachments')({ ticketId: ticket.id });
         setAttachments(res.data);
+      } catch (err) {
+        console.error('Failed to refresh attachments:', err);
       }
-    } catch (err) {
-      console.error('Failed to upload files:', err);
-      setUploadError('Upload failed. Please try again.');
-    } finally {
-      setUploading(false);
     }
+    setUploading(false);
   };
 
   const handleStatusChange = async (newStatus: TicketStatus) => {

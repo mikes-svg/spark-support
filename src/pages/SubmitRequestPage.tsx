@@ -1,7 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useNavigate, Link } from 'react-router-dom';
 import { doc, setDoc, runTransaction, serverTimestamp, Timestamp } from 'firebase/firestore';
-import { ref, uploadBytes } from 'firebase/storage';
 import { db, storage } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 import { UploadCloud, X } from 'lucide-react';
@@ -10,7 +9,8 @@ import { getDefaultAssigneeIds, isSuperadminRole } from '../types';
 import type { RequestType } from '../types';
 import { logTicketCreated } from '../lib/ticketEvents';
 import { localDateTimeMin } from '../lib/dates';
-import { partitionFiles, ATTACHMENT_HINT } from '../lib/attachments';
+import { partitionFiles, ATTACHMENT_HINT, uploadTicketAttachments } from '../lib/attachments';
+import type { UploadResult } from '../lib/attachments';
 
 export function SubmitRequestPage() {
   const navigate = useNavigate();
@@ -20,6 +20,7 @@ export function SubmitRequestPage() {
   const [requestTypes, setRequestTypes] = useState<RequestType[]>([]);
   const [submitError, setSubmitError] = useState('');
   const [fileError, setFileError] = useState('');
+  const [attachmentNotice, setAttachmentNotice] = useState<{ ticketId: string; result: UploadResult; total: number } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -108,15 +109,12 @@ export function SubmitRequestPage() {
     // NOT look like a failed submission (which would prompt a duplicate).
     // Notifications (submitter confirmation + assignee emails) are sent
     // server-side by the onTicketCreated Cloud Function.
-    try {
-      if (storage) {
-        for (const file of files) {
-          const fileRef = ref(storage, `attachments/${ticketId}/${file.name}`);
-          await uploadBytes(fileRef, file);
-        }
+    if (storage && files.length > 0) {
+      const result = await uploadTicketAttachments(storage, ticketId, files);
+      if (result.failed.length > 0) {
+        setAttachmentNotice({ ticketId, result, total: files.length });
+        return; // keep isSubmitting true so the form stays disabled
       }
-    } catch (err) {
-      console.error('Ticket created, but attachment upload failed:', err);
     }
 
     navigate('/');
@@ -136,6 +134,28 @@ export function SubmitRequestPage() {
           <p className="mt-1 text-sm text-gray-500">Please provide details about your request so we can route it correctly.</p>
         </div>
 
+        {attachmentNotice ? (
+          <div className="p-6 space-y-4">
+            <p className="text-sm text-yellow-800 bg-yellow-50 border border-yellow-200 px-4 py-3 rounded-md" role="alert">
+              Your ticket <span className="font-semibold">{attachmentNotice.ticketId}</span> was created, but{' '}
+              {attachmentNotice.result.failed.length} of {attachmentNotice.total} attachment{attachmentNotice.total === 1 ? '' : 's'} failed to upload:
+            </p>
+            <ul className="text-sm text-gray-700 space-y-1 pl-4 list-disc">
+              {attachmentNotice.result.failed.map((f, i) => (
+                <li key={i}><span className="font-medium">{f.name}</span> &mdash; {f.reason}</li>
+              ))}
+            </ul>
+            <p className="text-sm text-gray-600">Open the ticket to re-add the missing files.</p>
+            <div className="flex items-center gap-4">
+              <Link to={`/tickets/${attachmentNotice.ticketId}`} className="inline-flex justify-center py-2 px-5 border border-transparent shadow-sm text-sm font-medium rounded-md text-white bg-brand-dark hover:bg-[#05391B] transition-colors">
+                Open Ticket
+              </Link>
+              <Link to="/" className="inline-flex items-center justify-center py-2 px-4 rounded-md text-sm font-medium text-gray-700 hover:text-gray-900">
+                Go Home
+              </Link>
+            </div>
+          </div>
+        ) : (
         <form onSubmit={handleSubmit} className="flex flex-col min-h-0">
           <div className="min-h-0 overflow-y-auto p-6 space-y-6">
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
@@ -227,6 +247,7 @@ export function SubmitRequestPage() {
             </button>
           </div>
         </form>
+        )}
       </div>
     </div>
   );
