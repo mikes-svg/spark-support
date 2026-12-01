@@ -1,3 +1,5 @@
+import { ref as storageRef, uploadBytes as defaultUploadBytes } from 'firebase/storage';
+import type { FirebaseStorage } from 'firebase/storage';
 import { zipSync } from 'fflate';
 
 /**
@@ -95,4 +97,117 @@ export async function downloadAllAttachments(atts: AttachmentFile[], ticketId: s
   const entries = await Promise.all(atts.map(async (att) => ({ name: att.name, data: await fetchBytes(att.url) })));
   const zip = buildAttachmentsZip(entries);
   saveBlob(new Blob([toArrayBuffer(zip)], { type: 'application/zip' }), attachmentsZipName(ticketId));
+}
+
+// ---------------------------------------------------------------------------
+// Unique attachment names
+// ---------------------------------------------------------------------------
+
+/**
+ * Given a batch of file names and an optional list of names already stored,
+ * return display-safe unique names: the original when free, otherwise
+ * "photo (2).jpg", "photo (3).jpg", etc. Handles dotfiles and extensionless
+ * names. Case-sensitive comparison (matches Storage behaviour).
+ */
+export function uniqueAttachmentNames(names: string[], existing: string[] = []): string[] {
+  const taken = new Set<string>(existing);
+  const out: string[] = [];
+  for (const raw of names) {
+    if (!taken.has(raw)) {
+      taken.add(raw);
+      out.push(raw);
+      continue;
+    }
+    // Split into base and extension. For "a.tar.gz" treat ".gz" as the
+    // extension (last dot). Dotfiles like ".bashrc" have no extension.
+    const dotIdx = raw.lastIndexOf('.');
+    const hasExt = dotIdx > 0; // 0 means dotfile — no extension
+    const base = hasExt ? raw.slice(0, dotIdx) : raw;
+    const ext = hasExt ? raw.slice(dotIdx) : '';
+    let n = 2;
+    let candidate: string;
+    do {
+      candidate = `${base} (${n})${ext}`;
+      n++;
+    } while (taken.has(candidate));
+    taken.add(candidate);
+    out.push(candidate);
+  }
+  return out;
+}
+
+// ---------------------------------------------------------------------------
+// Human-readable upload error descriptions
+// ---------------------------------------------------------------------------
+
+/** Map a Firebase Storage (or network) error to a plain-English sentence. */
+export function describeUploadError(err: unknown): string {
+  if (typeof navigator !== 'undefined' && navigator.onLine === false) {
+    return 'You appear to be offline. Check your connection and try again.';
+  }
+  const code = (err as { code?: string } | null)?.code ?? '';
+  switch (code) {
+    case 'storage/quota-exceeded':
+      return 'Storage is full on our side. Please contact support.';
+    case 'storage/unauthorized':
+    case 'storage/unauthenticated':
+      return 'You are not allowed to upload this file. You may need to sign in again.';
+    case 'storage/retry-limit-exceeded':
+    case 'storage/canceled':
+      return 'The upload was interrupted. Check your connection and try again.';
+    case 'storage/object-not-found':
+    case 'storage/bucket-not-found':
+    case 'storage/project-not-found':
+      return 'File storage is misconfigured. Please contact support.';
+    default:
+      return code
+        ? `Unexpected error (${code}). Please try again or contact support.`
+        : 'Unexpected error. Please try again or contact support.';
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Upload helper (used by both Submit and Detail pages)
+// ---------------------------------------------------------------------------
+
+export interface UploadResult {
+  uploaded: string[];
+  failed: { name: string; reason: string }[];
+}
+
+type UploadFn = (path: string, file: File) => Promise<void>;
+
+function defaultUpload(storage: FirebaseStorage): UploadFn {
+  return async (path, file) => {
+    await defaultUploadBytes(storageRef(storage, path), file);
+  };
+}
+
+/**
+ * Upload files to `attachments/{ticketId}/{uniqueName}`, continuing past
+ * individual failures. Accepts an injectable `upload` for unit testing.
+ */
+export async function uploadTicketAttachments(
+  storage: FirebaseStorage,
+  ticketId: string,
+  files: File[],
+  existingNames: string[] = [],
+  upload: UploadFn = defaultUpload(storage),
+): Promise<UploadResult> {
+  const names = uniqueAttachmentNames(files.map((f) => f.name), existingNames);
+  const uploaded: string[] = [];
+  const failed: { name: string; reason: string }[] = [];
+
+  for (let i = 0; i < files.length; i++) {
+    const path = `attachments/${ticketId}/${names[i]}`;
+    try {
+      await upload(path, files[i]);
+      uploaded.push(names[i]);
+    } catch (err) {
+      console.error(`Upload failed for ${files[i].name}:`, err);
+      failed.push({ name: files[i].name, reason: describeUploadError(err) });
+    }
+  }
+
+  return { uploaded, failed };
 }
