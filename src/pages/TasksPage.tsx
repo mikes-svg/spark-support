@@ -18,10 +18,14 @@ import { TaskRow } from '../components/tasks/shared/TaskRow';
 import { TaskCreateModal } from '../components/tasks/TaskCreateModal';
 import { listTasks, TASK_LISTS } from '../lib/tasks';
 import { getOrSeedStatusSets } from '../lib/taskStatuses';
+import { buildDueDateGroup, readStoredChoice, writeStoredChoice } from '../lib/taskGrouping';
 import { isTaskOverdue, isFolder } from '../types';
 import { todayStr } from '../lib/dates';
 import { pickerOptions, resolveListSelection } from '../lib/taskFolders';
 import type { Profile, Task, TaskList, TaskStatusSet, TaskStatusType } from '../types';
+
+type SortChoice = 'status' | 'due';
+const SORT_CHOICES: readonly SortChoice[] = ['status', 'due'];
 
 // Display order for grouping by statusType — mirrors the type's lifecycle,
 // never the (per-list, renameable) status label.
@@ -47,6 +51,8 @@ export function TasksPage() {
   const [assigneeFilter, setAssigneeFilter] = useState('');
   const [overdueOnly, setOverdueOnly] = useState(false);
   const [showScheduled, setShowScheduled] = useState(false);
+  // Default stays grouped by status; 'due' is an opt-in flat list ordered by due date.
+  const [sortChoice, setSortChoice] = useState<SortChoice>(() => readStoredChoice('tasks.myTasks.sort', SORT_CHOICES, 'status'));
 
   useEffect(() => {
     if (!user || !db) { setLoading(false); return; }
@@ -138,7 +144,7 @@ export function TasksPage() {
 
   // Group by the task's current denormalized status (statusId+statusName) —
   // no lookup needed — ordered by statusType lifecycle, then by name within a type.
-  const groups = useMemo(() => {
+  const statusGroups = useMemo(() => {
     const byKey = new Map<string, { statusId: string; statusName: string; statusType: TaskStatusType; tasks: Task[] }>();
     for (const t of visible) {
       const key = t.statusId || t.statusName;
@@ -153,6 +159,10 @@ export function TasksPage() {
       return a.statusName.localeCompare(b.statusName);
     });
   }, [visible]);
+
+  const groups = sortChoice === 'due'
+    ? buildDueDateGroup(visible).map((g) => ({ statusId: g.key, statusName: g.label, tasks: g.tasks }))
+    : statusGroups;
 
   const anyFilterActive = listFilter !== '' || statusFilter !== null || assigneeFilter !== '' || overdueOnly;
   const canFilterByList = listOptions.length > 1;
@@ -205,6 +215,19 @@ export function TasksPage() {
               </select>
             </div>
           )}
+          <select
+            value={sortChoice}
+            onChange={(e) => {
+              const v = e.target.value as SortChoice;
+              setSortChoice(v);
+              writeStoredChoice('tasks.myTasks.sort', v);
+            }}
+            aria-label="Sort tasks"
+            className="block w-full sm:w-44 pl-3 pr-10 py-2 min-h-[44px] text-sm border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-brand-dark focus:border-brand-dark"
+          >
+            <option value="status">Group by status</option>
+            <option value="due">None (due date)</option>
+          </select>
           <label className="inline-flex items-center gap-2 min-h-[44px] px-1 text-sm text-gray-700 select-none">
             <input type="checkbox" checked={overdueOnly} onChange={(e) => setOverdueOnly(e.target.checked)} className="rounded border-gray-300 text-brand-dark focus:ring-brand-dark" />
             Overdue only{overdueCount > 0 ? ` (${overdueCount})` : ''}
