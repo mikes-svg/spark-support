@@ -22,16 +22,20 @@ import { addDaysStr, todayStr } from '../lib/dates';
 import { TaskFilters } from '../components/tasks/TaskFilters';
 import { TaskRow } from '../components/tasks/shared/TaskRow';
 import { PageSpinner } from '../components/PageSpinner';
+import { buildDueDateGroup, readStoredChoice, writeStoredChoice } from '../lib/taskGrouping';
 import type { Profile, Task, TaskFilter, TaskList, TaskStatusDef, TaskStatusSet, TaskStatusType, TaskTag } from '../types';
 
-type GroupBy = 'status' | 'assignee' | 'list' | 'due-week';
+type GroupBy = 'status' | 'assignee' | 'list' | 'due-week' | 'none-due';
 
 const GROUP_OPTIONS: { value: GroupBy; label: string }[] = [
   { value: 'status', label: 'Status' },
   { value: 'assignee', label: 'Assignee' },
   { value: 'list', label: 'List' },
   { value: 'due-week', label: 'Due' },
+  { value: 'none-due', label: 'None (due date)' },
 ];
+
+const ALLOWED_GROUP_BY: readonly GroupBy[] = GROUP_OPTIONS.map((o) => o.value);
 
 // Fixed so groups read in a sensible order regardless of which statuses a
 // given task happens to carry (scheduled work first, closed work last).
@@ -52,7 +56,9 @@ export function TeamTasksPage() {
   const [tags, setTags] = useState<Record<string, TaskTag>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
-  const [groupBy, setGroupBy] = useState<GroupBy>('status');
+  const [groupBy, setGroupBy] = useState<GroupBy>(() =>
+    readStoredChoice('tasks.teamTasks.groupBy', ALLOWED_GROUP_BY, 'status'),
+  );
   const [filter, setFilter] = useState<TaskFilter>({});
 
   // Bulk selection. Ids only — the task objects are looked up at apply time so
@@ -221,7 +227,11 @@ export function TeamTasksPage() {
           <select
             id="group-by"
             value={groupBy}
-            onChange={(e) => setGroupBy(e.target.value as GroupBy)}
+            onChange={(e) => {
+              const v = e.target.value as GroupBy;
+              setGroupBy(v);
+              writeStoredChoice('tasks.teamTasks.groupBy', v);
+            }}
             className="min-h-[44px] sm:min-h-0 px-3 py-2 text-sm border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-brand-dark focus:border-brand-dark"
           >
             {GROUP_OPTIONS.map((g) => (
@@ -472,6 +482,8 @@ function buildGroups(
     }
     return [...byKey.values()].sort((a, b) => a.label.localeCompare(b.label));
   }
+
+  if (groupBy === 'none-due') return buildDueDateGroup(tasks);
 
   // due-week: practical buckets rather than raw week numbers, since "overdue"
   // and "this week" are what a person scanning the list actually wants to know.
