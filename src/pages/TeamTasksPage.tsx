@@ -18,6 +18,15 @@ import { db } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 import { canEditTask, listTasks, setStatusMany } from '../lib/tasks';
 import { getOrSeedStatusSets } from '../lib/taskStatuses';
+import {
+  applySelectAll,
+  describeBulkScope,
+  readStoredSpaceId,
+  resolveStoredSpace,
+  selectAllState,
+  selectableTaskIds,
+  writeStoredSpaceId,
+} from '../lib/taskBulkScope';
 import { addDaysStr, todayStr } from '../lib/dates';
 import { TaskFilters } from '../components/tasks/TaskFilters';
 import { TaskRow } from '../components/tasks/shared/TaskRow';
@@ -50,10 +59,14 @@ export function TeamTasksPage() {
   const [statusSets, setStatusSets] = useState<TaskStatusSet[]>([]);
   const [people, setPeople] = useState<Profile[]>([]);
   const [tags, setTags] = useState<Record<string, TaskTag>>({});
+  const [spaceNames, setSpaceNames] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState(false);
   const [groupBy, setGroupBy] = useState<GroupBy>('status');
-  const [filter, setFilter] = useState<TaskFilter>({});
+  const [filter, setFilter] = useState<TaskFilter>(() => {
+    const stored = readStoredSpaceId();
+    return stored ? { spaceId: stored } : {};
+  });
 
   // Bulk selection. Ids only — the task objects are looked up at apply time so
   // a refetch underneath the selection can't apply a stale status.
@@ -70,11 +83,12 @@ export function TeamTasksPage() {
     if (!db) { setLoading(false); return; }
     (async () => {
       try {
-        const [listSnap, sets, peopleSnap, tagSnap] = await Promise.all([
+        const [listSnap, sets, peopleSnap, tagSnap, spaceSnap] = await Promise.all([
           getDocs(collection(db!, 'taskLists')),
           getOrSeedStatusSets(),
           getDocs(collection(db!, 'profiles')),
           getDocs(collection(db!, 'taskTags')),
+          getDocs(collection(db!, 'taskSpaces')),
         ]);
         setLists(listSnap.docs.map((d) => ({ id: d.id, ...d.data() } as TaskList)));
         setStatusSets(sets);
@@ -82,11 +96,35 @@ export function TeamTasksPage() {
         const tagMap: Record<string, TaskTag> = {};
         tagSnap.docs.forEach((d) => { tagMap[d.id] = { id: d.id, ...d.data() } as TaskTag; });
         setTags(tagMap);
+        const sMap: Record<string, string> = {};
+        spaceSnap.docs.forEach((d) => { sMap[d.id] = (d.data() as { name?: string }).name ?? d.id; });
+        setSpaceNames(sMap);
       } catch (err) {
         console.error('Failed to load task reference data:', err);
       }
     })();
   }, []);
+
+  // Once spaces have loaded, drop a stored spaceId that no longer exists or
+  // is the only space (so a stale id never hides all tasks).
+  useEffect(() => {
+    if (Object.keys(spaceNames).length === 0) return; // not loaded yet
+    const stored = readStoredSpaceId();
+    const resolved = resolveStoredSpace(stored, spaceNames);
+    if (stored && !resolved) {
+      setFilter((prev) => {
+        if (!prev.spaceId) return prev;
+        const { spaceId: _, ...rest } = prev;
+        return rest;
+      });
+      writeStoredSpaceId(null);
+    }
+  }, [spaceNames]);
+
+  // Persist the space filter to localStorage whenever it changes.
+  useEffect(() => {
+    writeStoredSpaceId(filter.spaceId);
+  }, [filter.spaceId]);
 
   useEffect(() => {
     if (!db) { setLoading(false); return; }
@@ -136,6 +174,20 @@ export function TeamTasksPage() {
 
   const selectableReason = (task: Task): string | undefined =>
     canEditTask(user?.id, task, user) ? undefined : "You're not on this task, so you can't change it.";
+
+  const viewSelectableIds = useMemo(
+    () => selectableTaskIds(tasks, selectableReason),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [tasks, user],
+  );
+  const viewSelectAll = useMemo(
+    () => selectAllState(viewSelectableIds, selectedIds),
+    [viewSelectableIds, selectedIds],
+  );
+
+  const handleSelectAll = (checked: boolean) => {
+    setSelectedIds((prev) => applySelectAll(prev, viewSelectableIds, checked));
+  };
 
   const selectedTasks = useMemo(
     () => [...selectedIds].map((id) => tasksById[id]).filter((t): t is Task => Boolean(t)),
@@ -249,6 +301,13 @@ export function TeamTasksPage() {
         </div>
       ) : (
         <div className="space-y-5">
+          <SelectAllBar
+            checked={viewSelectAll.checked}
+            indeterminate={viewSelectAll.indeterminate}
+            disabled={viewSelectableIds.length === 0}
+            count={viewSelectableIds.length}
+            onChange={handleSelectAll}
+          />
           {groups.map((group) => (
             <div key={group.key} className="bg-white shadow-sm rounded-lg border border-gray-200 overflow-hidden">
               <div className="pl-3 pr-4 py-3 border-b border-gray-200 flex items-center justify-between gap-3">
@@ -299,6 +358,7 @@ export function TeamTasksPage() {
       {selectedIds.size > 0 && (
         <BulkStatusBar
           count={selectedTasks.length}
+          scopeLabel={describeBulkScope(selectedTasks.length, filter.spaceId, spaceNames)}
           options={bulkOptions}
           value={bulkStatusId}
           onValueChange={setBulkStatusId}
@@ -349,6 +409,41 @@ function GroupCheckbox({
   );
 }
 
+/** "Select all in this view" checkbox shown above the groups. */
+function SelectAllBar({
+  checked,
+  indeterminate,
+  disabled,
+  count,
+  onChange,
+}: {
+  checked: boolean;
+  indeterminate: boolean;
+  disabled: boolean;
+  count: number;
+  onChange: (checked: boolean) => void;
+}) {
+  const ref = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (ref.current) ref.current.indeterminate = indeterminate;
+  }, [indeterminate]);
+
+  return (
+    <label className="flex items-center gap-2 text-sm text-gray-600">
+      <input
+        ref={ref}
+        type="checkbox"
+        checked={checked}
+        disabled={disabled}
+        onChange={(e) => onChange(e.target.checked)}
+        className="h-4 w-4 rounded border-gray-300 text-brand-dark focus:ring-brand-dark disabled:opacity-40"
+      />
+      Select all in this view
+      <span className="text-gray-400">({count})</span>
+    </label>
+  );
+}
+
 /**
  * Floating action bar for the current selection. Fixed to the bottom of the
  * viewport rather than sticky inside the page, so it stays reachable while
@@ -356,6 +451,7 @@ function GroupCheckbox({
  */
 function BulkStatusBar({
   count,
+  scopeLabel,
   options,
   value,
   onValueChange,
@@ -365,6 +461,7 @@ function BulkStatusBar({
   onClear,
 }: {
   count: number;
+  scopeLabel?: string;
   options: TaskStatusDef[];
   value: string;
   onValueChange: (id: string) => void;
@@ -377,9 +474,14 @@ function BulkStatusBar({
     <div className="fixed bottom-4 left-1/2 -translate-x-1/2 z-30 w-[calc(100vw-2rem)] max-w-2xl">
       <div className="bg-white rounded-xl border border-gray-200 shadow-xl px-4 py-3 flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center sm:gap-3">
         <div className="flex items-center justify-between gap-3 sm:justify-start">
-          <span className="text-sm font-semibold text-gray-900 whitespace-nowrap">
-            {count} selected
-          </span>
+          <div className="flex flex-col">
+            <span className="text-sm font-semibold text-gray-900 whitespace-nowrap">
+              {count} selected
+            </span>
+            {scopeLabel && (
+              <span className="text-xs text-gray-500 whitespace-nowrap">{scopeLabel}</span>
+            )}
+          </div>
           <button
             type="button"
             onClick={onClear}
