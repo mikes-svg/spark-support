@@ -324,7 +324,7 @@ export interface TaskStatusSet {
   statuses: TaskStatusDef[];
 }
 
-/** Top level of the hierarchy: Space → List. Two levels, not three. */
+/** Top level of the hierarchy: Space → (Folder →)* List. */
 export interface TaskSpace {
   id: string;
   name: string;
@@ -339,24 +339,43 @@ export interface TaskSpace {
   notificationsMuted?: boolean;
 }
 
+/**
+ * Maximum depth of nesting below a space (folder > subfolder > list).
+ * Depth 0 = direct child of a space, depth 2 = deepest allowed leaf. A cap
+ * keeps pickers flat enough to be native selects and keeps validation cheap.
+ */
+export const MAX_LIST_DEPTH = 3;
+
 export interface TaskList {
   id: string;
   spaceId: string;
   name: string;
   order: number;
   archived: boolean;
-  /** Which status set this list's tasks use. Null falls back to the seeded default. */
+  /** Which status set this list's tasks use. Null for folders (they don't hold tasks). */
   defaultStatusSetId: string | null;
   /**
-   * Optional parent list, giving Space > List > Sub-list.
+   * Optional parent (folder or top-level list), giving up to three levels of
+   * nesting below a space: folder → subfolder → list.
    *
-   * One level of nesting, not arbitrary depth: the third tier is what people
-   * actually asked for (Accounting > FOM Activities > Housing), and a general
-   * tree would mean recursive pickers, cycle detection and a migration for a
-   * depth nobody has described wanting. A sub-list is an ordinary list in every
-   * other respect — it holds tasks, has its own status set, and can be archived.
+   * Depth is capped at MAX_LIST_DEPTH (3) and a cycle guard is enforced at
+   * write time (validateParent in taskFolders.ts). The cap keeps pickers
+   * manageable and mirrors ClickUp's Space → Folder → List → (sub) model
+   * that Greg asked for.  Existing one-level sub-lists (list under a
+   * top-level list, no kind field) continue to work unchanged.
    */
   parentListId?: string | null;
+  /**
+   * 'folder' nodes organise lists but never hold tasks themselves.
+   * Absent (or undefined) means 'list' — the historical default so that
+   * existing docs need no migration.
+   */
+  kind?: 'folder' | 'list';
+}
+
+/** True when the node is a folder (organises lists but holds no tasks). */
+export function isFolder(l: Pick<TaskList, 'kind'>): boolean {
+  return l.kind === 'folder';
 }
 
 /** True when the list is a sub-list of another. */
@@ -365,20 +384,88 @@ export function isSubList(list: Pick<TaskList, 'parentListId'>): boolean {
 }
 
 /**
- * Lists arranged for display: each top-level list followed by its sub-lists.
- * Depth is capped at one, so a list that somehow points at a sub-list is treated
- * as top-level rather than silently disappearing from every picker.
+ * Nodes arranged for display: depth-first, siblings sorted by name, children
+ * directly after their parent. A node whose parent is missing, in another
+ * space, or part of a cycle is treated as top-level (never dropped, never
+ * infinite loop). Every input node appears exactly once.
  */
-export function orderListsByHierarchy(lists: TaskList[]): { list: TaskList; depth: 0 | 1 }[] {
+export function orderListsByHierarchy(
+  lists: TaskList[],
+  sortBy: 'name' | 'order' = 'name',
+): { list: TaskList; depth: number }[] {
   const byName = (a: TaskList, b: TaskList) => (a.name || '').localeCompare(b.name || '');
-  const tops = lists.filter((l) => !l.parentListId || !lists.some((p) => p.id === l.parentListId && !p.parentListId));
-  const out: { list: TaskList; depth: 0 | 1 }[] = [];
-  for (const top of [...tops].sort(byName)) {
-    out.push({ list: top, depth: 0 });
-    for (const child of lists.filter((l) => l.parentListId === top.id).sort(byName)) {
-      out.push({ list: child, depth: 1 });
+  // 'order' keeps the admin-defined sequence (what the task-create picker has always used), ties by name.
+  const bySibling = sortBy === 'order'
+    ? (a: TaskList, b: TaskList) => ((a.order ?? 0) - (b.order ?? 0)) || byName(a, b)
+    : byName;
+  const byIdMap = new Map(lists.map((l) => [l.id, l]));
+  const idSet = new Set(lists.map((l) => l.id));
+  // A parent counts only if it exists in the same space.
+  const parentOk = (l: TaskList) => !!l.parentListId && idSet.has(l.parentListId) && byIdMap.get(l.parentListId)?.spaceId === l.spaceId;
+  const childrenOf = new Map<string | null, TaskList[]>();
+  const hasValidParent = new Set<string>();
+
+  for (const l of lists) {
+    const pid = parentOk(l) ? l.parentListId ?? null : null;
+    if (pid) hasValidParent.add(l.id);
+    const bucket = childrenOf.get(pid) ?? [];
+    bucket.push(l);
+    childrenOf.set(pid, bucket);
+  }
+
+  // Detect cycles: walk each node's parent chain; if we revisit, it's a cycle.
+  const cycleNodes = new Set<string>();
+  for (const l of lists) {
+    const visited = new Set<string>();
+    let cur: string | undefined | null = l.id;
+    while (cur) {
+      if (visited.has(cur)) { visited.forEach((id) => cycleNodes.add(id)); break; }
+      visited.add(cur);
+      const node = lists.find((n) => n.id === cur);
+      cur = node && parentOk(node) ? node.parentListId : null;
     }
   }
+
+  // Move cycle nodes to top level
+  if (cycleNodes.size > 0) {
+    for (const cid of cycleNodes) {
+      if (hasValidParent.has(cid)) {
+        const node = byIdMap.get(cid);
+        const oldPid = node?.parentListId;
+        if (!node || !oldPid) continue;
+        const oldBucket = childrenOf.get(oldPid);
+        if (oldBucket) childrenOf.set(oldPid, oldBucket.filter((n) => n.id !== cid));
+        const roots = childrenOf.get(null) ?? [];
+        roots.push(node);
+        childrenOf.set(null, roots);
+        hasValidParent.delete(cid);
+      }
+    }
+  }
+
+  const out: { list: TaskList; depth: number }[] = [];
+  const emitted = new Set<string>();
+
+  function walk(parentId: string | null, depth: number) {
+    const children = childrenOf.get(parentId);
+    if (!children) return;
+    for (const child of [...children].sort(bySibling)) {
+      if (emitted.has(child.id)) continue;
+      emitted.add(child.id);
+      out.push({ list: child, depth });
+      walk(child.id, depth + 1);
+    }
+  }
+
+  walk(null, 0);
+
+  // Safety: any node not emitted (shouldn't happen) goes at top level
+  for (const l of lists) {
+    if (!emitted.has(l.id)) {
+      out.push({ list: l, depth: 0 });
+    }
+  }
+
   return out;
 }
 
@@ -662,6 +749,10 @@ export interface TaskTemplate {
 export interface TaskFilter {
   spaceId?: string | null;
   listId?: string | null;
+  /** UI selection: which folder or list-with-children the user picked. */
+  folderId?: string | null;
+  /** Resolved descendant list ids for folder filtering. `[]` = empty folder (match nothing). */
+  listIds?: string[];
   assigneeIds?: string[];
   statusTypes?: TaskStatusType[];
   tagIds?: string[];

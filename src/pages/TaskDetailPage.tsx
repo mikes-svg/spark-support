@@ -30,6 +30,7 @@ import {
 } from '../lib/taskSeries';
 import type { TaskSeries } from '../types';
 import { isSuperadminRole } from '../types';
+import { listPathLabel } from '../lib/taskFolders';
 import type { Profile, Task, TaskList, TaskStatusSet } from '../types';
 
 type Tab = 'comments' | 'activity' | 'attachments';
@@ -282,7 +283,7 @@ export function TaskDetailPage() {
         </Link>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 text-xs text-gray-500">
-            {list && <span className="truncate">{list.name}</span>}
+            {list && <span className="truncate">{listPathLabel(lists, list.id) || list.name}</span>}
             {task.seriesId && (
               <span className="inline-flex items-center gap-1"><Repeat className="h-3 w-3" />Recurring</span>
             )}

@@ -15,6 +15,7 @@ import {
 import { db } from './firebase';
 import { isAdminRole } from '../types';
 import { STATUS_SETS_COLLECTION, defaultStatusFor, statusDefOf } from './taskStatuses';
+import { taskInListScope } from './taskFolders';
 import type {
   Subtask,
   Task,
@@ -245,6 +246,7 @@ export async function getTask(id: string): Promise<Task | null> {
  * paired with the sort its index in firestore.indexes.json covers:
  *
  *   seriesId    → orderBy occurrenceKey   listId   → orderBy order
+ *   listIds     → where('listId','in')    (1 id reuses listId path; >30 no server constraint)
  *   assigneeIds → orderBy dueDate         tagIds   → orderBy dueDate
  *   spaceId     → orderBy dueDate         statusTypes → orderBy dueDate
  *
@@ -255,6 +257,10 @@ export async function getTask(id: string): Promise<Task | null> {
  */
 export async function listTasks(filter: TaskFilter): Promise<Task[]> {
   const database = getDb();
+
+  // An empty listIds array means "folder with no lists" — nothing can match.
+  if (filter.listIds && filter.listIds.length === 0) return [];
+
   const constraints: QueryConstraint[] = [];
 
   // Pick the single server-side constraint and its matching sort.
@@ -263,6 +269,12 @@ export async function listTasks(filter: TaskFilter): Promise<Task[]> {
     constraints.push(where('seriesId', '==', filter.seriesId), orderBy('occurrenceKey'));
   } else if (filter.listId) {
     constraints.push(where('listId', '==', filter.listId), orderBy('order'));
+  } else if (filter.listIds?.length === 1) {
+    // Single descendant list — reuse the existing listId+order index path.
+    constraints.push(where('listId', '==', filter.listIds[0]), orderBy('order'));
+  } else if (filter.listIds && filter.listIds.length >= 2 && filter.listIds.length <= 30) {
+    // 2..30 ids: Firestore 'in' operator (no composite index needed without orderBy).
+    constraints.push(where('listId', 'in', filter.listIds));
   } else if (filter.assigneeIds?.length) {
     constraints.push(
       where('assigneeIds', 'array-contains-any', filter.assigneeIds.slice(0, 30)),
@@ -306,6 +318,7 @@ export async function listTasks(filter: TaskFilter): Promise<Task[]> {
   const wantedPriorities = filter.priorities ?? [];
   rows = rows.filter((t) => {
     if (filter.listId && t.listId !== filter.listId) return false;
+    if (!taskInListScope(filter.listIds, t.listId)) return false;
     if (filter.spaceId && t.spaceId !== filter.spaceId) return false;
     if (filter.seriesId && t.seriesId !== filter.seriesId) return false;
     if (wantedAssignees.length && !(t.assigneeIds ?? []).some((id) => wantedAssignees.includes(id))) return false;

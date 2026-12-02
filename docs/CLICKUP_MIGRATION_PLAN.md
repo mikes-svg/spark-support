@@ -145,6 +145,14 @@ ClickUp allows Space → Folder → List; this workspace uses a folder exactly o
 becomes the list `Insurance — Marketing`. Two levels covers real usage and
 removes a whole layer of UI.
 
+> **Dec 2026 — superseded.** Greg requested ClickUp-style nested folders. The
+> `taskLists` collection now supports a `kind` field (`'folder'` or absent for
+> list) and up to three levels of nesting below a space (folder → subfolder →
+> list), enforced by `MAX_LIST_DEPTH` and `validateParent`. Tasks still live
+> only in list-kind nodes. Existing flat and one-level sub-list data works
+> unchanged (absent `kind` = list). The earlier two-level decision was right at
+> the time; this extends it without a migration.
+
 ### Replacing person-named statuses
 
 `PENDING EDITA` / `PENDING CHLOE'` become one generic **`Waiting On`** status
