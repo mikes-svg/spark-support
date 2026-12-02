@@ -6,6 +6,8 @@ import { db } from '../lib/firebase';
 import { useAuth } from '../context/AuthContext';
 import { isSuperadminRole } from '../types';
 import type { TaskList, TaskPriority, TaskSeries, TaskTemplate } from '../types';
+import { isFolder } from '../types';
+import { pickerOptions, groupByFolderPath } from '../lib/taskFolders';
 import { TASK_LISTS, TASK_TEMPLATES, createTask } from '../lib/tasks';
 import { addDaysStr, formatDateOnly, todayStr } from '../lib/dates';
 import { PageSpinner } from '../components/PageSpinner';
@@ -47,6 +49,8 @@ export function TaskTemplatesPage() {
   // task that happened to be its current occurrence.
   const [series, setSeries] = useState<TaskSeries[]>([]);
   const [lists, setLists] = useState<TaskList[]>([]);
+  /** All lists including archived — used for path resolution in recurring groups. */
+  const [allLists, setAllLists] = useState<TaskList[]>([]);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState('');
   const [actionError, setActionError] = useState('');
@@ -85,9 +89,10 @@ export function TaskTemplatesPage() {
             .map((d) => ({ id: d.id, ...(d.data() as Omit<TaskTemplate, 'id'>) }))
             .sort((a, b) => a.name.localeCompare(b.name)),
         );
+        const allListDocs = listSnap.docs.map((d) => ({ id: d.id, ...(d.data() as Omit<TaskList, 'id'>) }));
+        setAllLists(allListDocs);
         setLists(
-          listSnap.docs
-            .map((d) => ({ id: d.id, ...(d.data() as Omit<TaskList, 'id'>) }))
+          allListDocs
             .filter((l) => !l.archived)
             .sort((a, b) => (a.order ?? 0) - (b.order ?? 0)),
         );
@@ -107,6 +112,10 @@ export function TaskTemplatesPage() {
   }, [reloadKey]);
 
   const listsById = useMemo(() => Object.fromEntries(lists.map((l) => [l.id, l])), [lists]);
+  const seriesGroups = useMemo(
+    () => groupByFolderPath(series, (sx) => sx.payload?.listId, allLists),
+    [series, allLists],
+  );
 
   // ── Editing ───────────────────────────────────────────────────────────────
 
@@ -292,23 +301,38 @@ export function TaskTemplatesPage() {
           </div>
         ) : (
           <div className="overflow-hidden rounded-xl border border-gray-200 bg-white shadow-sm divide-y divide-gray-200">
-            {series.map((sx) => {
-              const health = seriesHealth(sx);
-              const tone = health.tone === 'bad'
-                ? 'bg-red-100 text-red-800'
-                : health.tone === 'warn' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800';
-              return (
-                <div key={sx.id} className="flex flex-wrap items-center justify-between gap-3 px-6 py-4">
-                  <div className="min-w-0">
-                    <p className="text-sm font-medium text-gray-900 truncate">{sx.name}</p>
-                    <p className="text-xs text-gray-500 mt-0.5">{describeRecurrence(sx)}</p>
+            {seriesGroups.map((group) => (
+              <div key={group.key}>
+                {seriesGroups.length > 1 && (
+                  <div className="px-6 pt-3 pb-1">
+                    <p className="text-xs font-medium text-gray-400 uppercase tracking-wide">{group.label}</p>
                   </div>
-                  <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${tone}`}>
-                    {health.label}
-                  </span>
-                </div>
-              );
-            })}
+                )}
+                {group.items.map((sx) => {
+                  const health = seriesHealth(sx);
+                  const tone = health.tone === 'bad'
+                    ? 'bg-red-100 text-red-800'
+                    : health.tone === 'warn' ? 'bg-amber-100 text-amber-800' : 'bg-emerald-100 text-emerald-800';
+                  const resolvedListName = sx.payload?.listId
+                    ? allLists.find((l) => l.id === sx.payload?.listId)?.name
+                    : undefined;
+                  return (
+                    <div key={sx.id} className="flex flex-wrap items-center justify-between gap-3 px-6 py-4">
+                      <div className="min-w-0">
+                        <p className="text-sm font-medium text-gray-900 truncate">{sx.name}</p>
+                        <p className="text-xs text-gray-500 mt-0.5">
+                          {describeRecurrence(sx)}
+                          {resolvedListName && <span className="ml-2 text-gray-400">· {resolvedListName}</span>}
+                        </p>
+                      </div>
+                      <span className={`inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-medium ${tone}`}>
+                        {health.label}
+                      </span>
+                    </div>
+                  );
+                })}
+              </div>
+            ))}
           </div>
         )}
       </section>
@@ -339,7 +363,7 @@ export function TaskTemplatesPage() {
                     type="button"
                     onClick={() => {
                       setApplying(template);
-                      setApplyListId(lists[0]?.id ?? '');
+                      setApplyListId(lists.find((l) => !isFolder(l))?.id ?? '');
                       setApplyStart(todayStr());
                       setActionError('');
                     }}
@@ -501,9 +525,9 @@ export function TaskTemplatesPage() {
             </label>
             <select id="apply-list" className={fieldClass} value={applyListId} onChange={(e) => setApplyListId(e.target.value)}>
               <option value="">Choose a list…</option>
-              {lists.map((l) => (
-                <option key={l.id} value={l.id}>
-                  {l.name}
+              {pickerOptions(lists, { sortBy: 'order' }).map((opt) => (
+                <option key={opt.id} value={opt.id} disabled={opt.isFolder}>
+                  {opt.label}
                 </option>
               ))}
             </select>

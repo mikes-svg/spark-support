@@ -31,6 +31,7 @@ import { addDaysStr, todayStr } from '../lib/dates';
 import { TaskFilters } from '../components/tasks/TaskFilters';
 import { TaskRow } from '../components/tasks/shared/TaskRow';
 import { PageSpinner } from '../components/PageSpinner';
+import { listPathLabel } from '../lib/taskFolders';
 import { buildDueDateGroup, readStoredChoice, writeStoredChoice } from '../lib/taskGrouping';
 import type { Profile, Task, TaskFilter, TaskList, TaskStatusDef, TaskStatusSet, TaskStatusType, TaskTag } from '../types';
 
@@ -575,9 +576,10 @@ function buildGroups(
   }
 
   if (groupBy === 'list') {
+    const allLists = Object.values(lists);
     const byKey = new Map<string, Group>();
     for (const t of tasks) {
-      const label = lists[t.listId]?.name ?? 'Unknown list';
+      const label = listPathLabel(allLists, t.listId) || 'Unknown list';
       const existing = byKey.get(t.listId);
       if (existing) existing.tasks.push(t);
       else byKey.set(t.listId, { key: t.listId, label, tasks: [t] });

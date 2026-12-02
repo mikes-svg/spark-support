@@ -3,7 +3,7 @@ import { collection, getDocs } from 'firebase/firestore';
 import { ChevronDown, Search, X } from 'lucide-react';
 import { db } from '../../lib/firebase';
 import { addDaysStr, todayStr } from '../../lib/dates';
-import { orderListsByHierarchy } from '../../types';
+import { pickerOptions, resolveListSelection } from '../../lib/taskFolders';
 import type { Profile, TaskFilter, TaskList, TaskPriority, TaskStatusSet, TaskStatusType, TaskTag } from '../../types';
 
 /**
@@ -142,7 +142,7 @@ export function TaskFilters({ value, onChange, lists, statusSets, people, hide =
     ? Object.keys(spaceNames)
     : [...new Set(lists.map((l) => l.spaceId))]
   ).sort((a, b) => (spaceNames[a] ?? a).localeCompare(spaceNames[b] ?? b));
-  const sortedLists = [...lists].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
+  const listPickerOpts = pickerOptions(lists, { spaceId: value.spaceId ?? undefined, includeArchived: true });
   const sortedPeople = [...people].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   const tagIds = tags.map((t) => t.id);
   const assigneeIds = sortedPeople.map((p) => p.id);
@@ -186,6 +186,7 @@ export function TaskFilters({ value, onChange, lists, statusSets, people, hide =
 
   const anyActive =
     Boolean(value.listId) ||
+    Boolean(value.folderId) ||
     Boolean(value.spaceId) ||
     (value.assigneeIds ?? []).length > 0 ||
     (value.statusTypes ?? []).length > 0 ||
@@ -199,6 +200,8 @@ export function TaskFilters({ value, onChange, lists, statusSets, people, hide =
     onChange({
       spaceId: null,
       listId: null,
+      folderId: null,
+      listIds: undefined,
       assigneeIds: [],
       statusTypes: [],
       tagIds: [],
@@ -229,7 +232,7 @@ export function TaskFilters({ value, onChange, lists, statusSets, people, hide =
       {show('space') && spaceIds.length > 1 && (
         <select
           value={value.spaceId ?? ''}
-          onChange={(e) => patch({ spaceId: e.target.value || null, listId: null })}
+          onChange={(e) => patch({ spaceId: e.target.value || null, listId: null, folderId: null, listIds: undefined })}
           aria-label="Filter by space"
           className="min-h-[44px] sm:min-h-0 px-3 py-2 text-sm border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-brand-dark focus:border-brand-dark"
         >
@@ -242,19 +245,18 @@ export function TaskFilters({ value, onChange, lists, statusSets, people, hide =
 
       {show('list') && lists.length > 0 && (
         <select
-          value={value.listId ?? ''}
-          onChange={(e) => patch({ listId: e.target.value || null })}
+          value={value.folderId ?? value.listId ?? ''}
+          onChange={(e) => {
+            const sel = resolveListSelection(lists, e.target.value);
+            patch({ listId: sel.listId, folderId: sel.folderId, listIds: sel.listIds });
+          }}
           aria-label="Filter by list"
           className="min-h-[44px] sm:min-h-0 px-3 py-2 text-sm border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-brand-dark focus:border-brand-dark"
         >
           <option value="">All lists</option>
-          {orderListsByHierarchy(sortedLists.filter((l) => !value.spaceId || l.spaceId === value.spaceId))
-            .map(({ list: l, depth }) => (
-              // A sub-list is prefixed rather than nested: <select> gives no
-              // structure to work with, and indentation is the one cue that
-              // survives in a native dropdown on every platform.
-              <option key={l.id} value={l.id}>{depth ? `\u2007\u2007↳ ${l.name}` : l.name}</option>
-            ))}
+          {listPickerOpts.map((opt) => (
+            <option key={opt.id} value={opt.id}>{opt.label}</option>
+          ))}
         </select>
       )}
 

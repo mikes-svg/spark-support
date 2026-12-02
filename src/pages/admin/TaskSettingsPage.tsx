@@ -42,9 +42,14 @@ import { PageSpinner } from '../../components/PageSpinner';
 import { TaskStatusPill } from '../../components/tasks/shared/TaskStatusPill';
 import { TaskTagPill } from '../../components/tasks/shared/TaskTagPill';
 import type { PortfolioProperty, TaskList, TaskSpace, TaskStatusDef, TaskStatusSet, TaskStatusType, TaskTag } from '../../types';
+import { isFolder, orderListsByHierarchy } from '../../types';
+import {
+  validateParent, validParentOptions, canArchiveFolder, canDeleteFolder, descendantIds, listDepth,
+} from '../../lib/taskFolders';
 import { Building2, Download,
   SlidersHorizontal, Plus, Trash2, Edit2, Check, X, ArrowUp, ArrowDown,
   Archive, ArchiveRestore, Bell, BellOff, Info, Tag as TagIcon,
+  FolderOpen, ArrowRightLeft,
 } from 'lucide-react';
 
 type TabKey = 'lists' | 'statuses' | 'tags' | 'properties';
@@ -360,8 +365,9 @@ function SpacesAndLists({
   const [savingSpace, setSavingSpace] = useState(false);
 
   const [showAddList, setShowAddList] = useState(false);
+  const [addMode, setAddMode] = useState<'list' | 'folder'>('list');
   const [newListName, setNewListName] = useState('');
-  // Optional parent, giving Space > List > Sub-list. Empty means top level.
+  // Optional parent. Empty means top level.
   const [newListParentId, setNewListParentId] = useState('');
   const [newListSpaceId, setNewListSpaceId] = useState('');
   const [newListStatusSetId, setNewListStatusSetId] = useState('');
@@ -376,6 +382,11 @@ function SpacesAndLists({
   const [deleteSpaceBlocked, setDeleteSpaceBlocked] = useState(false);
   const [deleteListTarget, setDeleteListTarget] = useState<TaskList | null>(null);
   const [deleteListBlocked, setDeleteListBlocked] = useState<number | null>(null);
+
+  // Move modal
+  const [moveTarget, setMoveTarget] = useState<TaskList | null>(null);
+  const [moveParentId, setMoveParentId] = useState('');
+  const [savingMove, setSavingMove] = useState(false);
 
   async function addSpace() {
     const name = newSpaceName.trim();
@@ -465,37 +476,51 @@ function SpacesAndLists({
   }
 
   function openAddList() {
+    setAddMode('list');
     setNewListName('');
+    setNewListParentId('');
     setNewListSpaceId(spaces[0]?.id ?? '');
     setNewListStatusSetId(statusSets[0]?.id ?? '');
+    setShowAddList(true);
+  }
+
+  function openAddFolder() {
+    setAddMode('folder');
+    setNewListName('');
+    setNewListParentId('');
+    setNewListSpaceId(spaces[0]?.id ?? '');
+    setNewListStatusSetId('');
     setShowAddList(true);
   }
 
   async function addList() {
     const name = newListName.trim();
     if (!name || !newListSpaceId || !db) return;
+    const parentId = newListParentId || null;
+    const kind = addMode;
+
+    const v = validateParent({ lists, spaceId: newListSpaceId, parentId, kind });
+    if (!v.ok) { setActionError(v.reason); return; }
+
     setSavingList(true);
     try {
       const siblings = lists.filter((l) => l.spaceId === newListSpaceId);
       const order = siblings.length ? Math.max(...siblings.map((l) => l.order)) + 1 : 0;
-      // Only a top-level list in the chosen space may be a parent, which keeps the
-      // hierarchy one level deep without needing cycle detection.
-      const parentValid = newListParentId
-        && lists.some((l) => l.id === newListParentId && l.spaceId === newListSpaceId && !l.parentListId);
-      const data = {
+      const data: Record<string, unknown> = {
         spaceId: newListSpaceId,
         name,
         order,
         archived: false,
-        defaultStatusSetId: newListStatusSetId || null,
-        parentListId: parentValid ? newListParentId : null,
+        defaultStatusSetId: kind === 'folder' ? null : (newListStatusSetId || null),
+        parentListId: parentId,
       };
+      if (kind === 'folder') data.kind = 'folder';
       const ref = await addDoc(collection(db, TASK_LISTS), data);
-      setLists((prev) => [...prev, { id: ref.id, ...data }]);
+      setLists((prev) => [...prev, { id: ref.id, ...data } as TaskList]);
       setShowAddList(false);
     } catch (err) {
-      console.error('Failed to add list:', err);
-      setActionError('Could not add the list. Please try again.');
+      console.error(`Failed to add ${kind}:`, err);
+      setActionError(`Could not add the ${kind}. Please try again.`);
     } finally {
       setSavingList(false);
     }
@@ -533,6 +558,11 @@ function SpacesAndLists({
     if (!db) return;
     const next = !list.archived;
     setActionError('');
+    // Guard: archiving a folder requires all descendants to be archived first
+    if (next && isFolder(list)) {
+      const check = canArchiveFolder(lists, list.id);
+      if (!check.ok) { setActionError(check.reason); return; }
+    }
     setLists((prev) => prev.map((l) => l.id === list.id ? { ...l, archived: next } : l));
     try {
       await updateDoc(doc(db, TASK_LISTS, list.id), { archived: next });
@@ -546,6 +576,19 @@ function SpacesAndLists({
   async function requestDeleteList(list: TaskList) {
     if (!db) return;
     setActionError('');
+    // Block deletion if the node has children (folders or lists with sub-lists)
+    const childCheck = canDeleteFolder(lists, list.id);
+    if (!childCheck.ok) {
+      setDeleteListBlocked(-1); // sentinel: has children
+      setDeleteListTarget(list);
+      return;
+    }
+    // Folders don't hold tasks — skip the count query
+    if (isFolder(list)) {
+      setDeleteListBlocked(0);
+      setDeleteListTarget(list);
+      return;
+    }
     try {
       const snap = await getCountFromServer(query(collection(db, TASKS), where('listId', '==', list.id)));
       setDeleteListBlocked(snap.data().count);
@@ -556,10 +599,37 @@ function SpacesAndLists({
     setDeleteListTarget(list);
   }
 
+  function openMove(list: TaskList) {
+    setMoveTarget(list);
+    setMoveParentId(list.parentListId ?? '');
+  }
+
+  async function confirmMove() {
+    const target = moveTarget;
+    if (!target || !db) return;
+    const parentId = moveParentId || null;
+    const kind: 'folder' | 'list' = isFolder(target) ? 'folder' : 'list';
+    const v = validateParent({ lists, spaceId: target.spaceId, parentId, kind, nodeId: target.id });
+    if (!v.ok) { setActionError(v.reason); setMoveTarget(null); return; }
+    const prev = target.parentListId ?? null;
+    setSavingMove(true);
+    setLists((p) => p.map((l) => l.id === target.id ? { ...l, parentListId: parentId } : l));
+    setMoveTarget(null);
+    try {
+      await updateDoc(doc(db, TASK_LISTS, target.id), { parentListId: parentId });
+    } catch (err) {
+      console.error('Failed to move node:', err);
+      setLists((p) => p.map((l) => l.id === target.id ? { ...l, parentListId: prev } : l));
+      setActionError('Could not move the item. Please try again.');
+    } finally {
+      setSavingMove(false);
+    }
+  }
+
   async function confirmDeleteList() {
     const target = deleteListTarget;
     setDeleteListTarget(null);
-    if (!target || !db || (deleteListBlocked ?? 0) > 0) return;
+    if (!target || !db || (deleteListBlocked ?? 0) > 0 || deleteListBlocked === -1) return;
     setLists((prev) => prev.filter((l) => l.id !== target.id));
     try {
       await deleteDoc(doc(db, TASK_LISTS, target.id));
@@ -601,7 +671,7 @@ function SpacesAndLists({
                 </span>
               )}
               <div className="flex items-center gap-1 text-gray-400">
-                <span className="text-xs text-gray-400 mr-2">{lists.filter((l) => l.spaceId === space.id).length} list(s)</span>
+                <span className="text-xs text-gray-400 mr-2">{lists.filter((l) => l.spaceId === space.id && !isFolder(l)).length} list(s)</span>
                 <button
                   onClick={() => toggleMuteSpace(space)}
                   aria-label={space.notificationsMuted ? `Turn on task notifications for ${space.name}` : `Turn off task notifications for ${space.name}`}
@@ -625,20 +695,25 @@ function SpacesAndLists({
       <div className="bg-white shadow-sm rounded-xl border border-gray-200 overflow-hidden">
         <div className="px-6 py-4 border-b border-gray-200 bg-gray-50/50 flex justify-between items-center gap-3">
           <h2 className="text-base font-serif font-semibold text-gray-900">Lists</h2>
-          <button onClick={openAddList} disabled={spaces.length === 0} className="inline-flex items-center justify-center px-3 py-2 min-h-[44px] border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 shadow-sm disabled:opacity-50">
-            <Plus className="h-4 w-4 mr-1.5" />Add List
-          </button>
+          <div className="flex gap-2">
+            <button onClick={openAddFolder} disabled={spaces.length === 0} className="inline-flex items-center justify-center px-3 py-2 min-h-[44px] border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 shadow-sm disabled:opacity-50">
+              <FolderOpen className="h-4 w-4 mr-1.5" />Add Folder
+            </button>
+            <button onClick={openAddList} disabled={spaces.length === 0} className="inline-flex items-center justify-center px-3 py-2 min-h-[44px] border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 shadow-sm disabled:opacity-50">
+              <Plus className="h-4 w-4 mr-1.5" />Add List
+            </button>
+          </div>
         </div>
         <div className="overflow-x-auto">
           <table className="min-w-full divide-y divide-gray-200">
             <thead className="bg-white">
-              <tr>{['List', 'Space', 'Status Set', 'Actions'].map((h) => <th key={h} scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">{h}</th>)}</tr>
+              <tr>{['Name', 'Space', 'Status Set', 'Actions'].map((h) => <th key={h} scope="col" className="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">{h}</th>)}</tr>
             </thead>
             <tbody className="bg-white divide-y divide-gray-200">
               {lists.length === 0 && (
                 <tr><td colSpan={4} className="px-6 py-12 text-center text-sm text-gray-500">No lists yet. {spaces.length === 0 ? 'Add a space first.' : 'Click "Add List" to create one.'}</td></tr>
               )}
-              {lists.map((list) => (
+              {orderListsByHierarchy(lists, 'order').map(({ list, depth }) => (
                 <tr key={list.id}>
                   <td className="px-6 py-3 text-sm font-medium">
                     {editingListId === list.id ? (
@@ -648,21 +723,31 @@ function SpacesAndLists({
                         <button onClick={() => setEditingListId(null)} className="text-gray-400 hover:text-gray-600 p-1"><X className="h-4 w-4" /></button>
                       </div>
                     ) : (
-                      <span className={list.archived ? 'text-gray-400 line-through' : 'text-gray-900'}>{list.name}</span>
+                      <span className={`inline-flex items-center gap-1.5 ${list.archived ? 'text-gray-400 line-through' : 'text-gray-900'}`} style={{ paddingLeft: `${depth * 1.25}rem` }}>
+                        {depth > 0 && <span className="text-gray-300">↳</span>}
+                        {isFolder(list) && <FolderOpen className="h-3.5 w-3.5 text-amber-500 flex-shrink-0" />}
+                        {list.name}
+                        {isFolder(list) && <span className="ml-1 text-[10px] font-medium text-amber-700 bg-amber-50 border border-amber-200 rounded px-1.5 py-0.5">Folder</span>}
+                      </span>
                     )}
                   </td>
                   <td className="px-6 py-3 text-sm text-gray-500">{spaces.find((s) => s.id === list.spaceId)?.name ?? '—'}</td>
                   <td className="px-6 py-3 text-sm text-gray-500">
-                    <select
-                      value={list.defaultStatusSetId ?? ''}
-                      onChange={(e) => updateListStatusSet(list, e.target.value)}
-                      className="border border-gray-300 rounded px-2 py-1.5 text-sm min-h-[36px]"
-                    >
-                      <option value="">— none —</option>
-                      {statusSets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-                    </select>
+                    {isFolder(list) ? (
+                      <span className="text-gray-400">—</span>
+                    ) : (
+                      <select
+                        value={list.defaultStatusSetId ?? ''}
+                        onChange={(e) => updateListStatusSet(list, e.target.value)}
+                        className="border border-gray-300 rounded px-2 py-1.5 text-sm min-h-[36px]"
+                      >
+                        <option value="">— none —</option>
+                        {statusSets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                      </select>
+                    )}
                   </td>
                   <td className="px-6 py-3 text-right text-sm space-x-1 whitespace-nowrap">
+                    <button onClick={() => openMove(list)} aria-label={`Move ${list.name}`} className="p-2 text-gray-400 hover:text-brand-dark inline-block"><ArrowRightLeft className="h-4 w-4" /></button>
                     <button onClick={() => { setEditingListId(list.id); setEditingListName(list.name); }} aria-label={`Rename ${list.name}`} className="p-2 text-gray-400 hover:text-brand-dark inline-block"><Edit2 className="h-4 w-4" /></button>
                     <button onClick={() => toggleArchiveList(list)} aria-label={list.archived ? `Restore ${list.name}` : `Archive ${list.name}`} className="p-2 text-gray-400 hover:text-brand-dark inline-block">
                       {list.archived ? <ArchiveRestore className="h-4 w-4" /> : <Archive className="h-4 w-4" />}
@@ -689,20 +774,20 @@ function SpacesAndLists({
       </Modal>
 
       <Modal open={showAddList} onClose={() => setShowAddList(false)} labelledBy="add-list-title" widthClass="max-w-sm">
-        <div className="px-6 py-5 border-b border-gray-200"><h3 id="add-list-title" className="text-lg font-serif font-semibold text-gray-900">Add List</h3></div>
+        <div className="px-6 py-5 border-b border-gray-200"><h3 id="add-list-title" className="text-lg font-serif font-semibold text-gray-900">{addMode === 'folder' ? 'Add Folder' : 'Add List'}</h3></div>
         <div className="p-6 space-y-4">
           <div className="space-y-1">
-            <label htmlFor="new-list-name" className="block text-sm font-medium text-gray-700">List name</label>
-            <input id="new-list-name" value={newListName} onChange={(e) => setNewListName(e.target.value)} autoFocus placeholder="e.g. Marketing" className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-dark" />
+            <label htmlFor="new-list-name" className="block text-sm font-medium text-gray-700">{addMode === 'folder' ? 'Folder name' : 'List name'}</label>
+            <input id="new-list-name" value={newListName} onChange={(e) => setNewListName(e.target.value)} autoFocus placeholder={addMode === 'folder' ? 'e.g. Operations' : 'e.g. Marketing'} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-dark" />
           </div>
           <div className="space-y-1">
             <label htmlFor="new-list-space" className="block text-sm font-medium text-gray-700">Space</label>
-            <select id="new-list-space" value={newListSpaceId} onChange={(e) => setNewListSpaceId(e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm min-h-[44px]">
+            <select id="new-list-space" value={newListSpaceId} onChange={(e) => { setNewListSpaceId(e.target.value); setNewListParentId(''); }} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm min-h-[44px]">
               {spaces.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
             </select>
           </div>
           <div className="space-y-1">
-            <label htmlFor="new-list-parent" className="block text-sm font-medium text-gray-700">Inside another list (optional)</label>
+            <label htmlFor="new-list-parent" className="block text-sm font-medium text-gray-700">Inside (optional)</label>
             <select
               id="new-list-parent"
               value={newListParentId}
@@ -710,26 +795,31 @@ function SpacesAndLists({
               className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm min-h-[44px]"
             >
               <option value="">— top level —</option>
-              {lists
-                .filter((l) => l.spaceId === newListSpaceId && !l.parentListId && !l.archived)
-                .map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+              {validParentOptions(lists, { spaceId: newListSpaceId, kind: addMode }).map((l) => {
+                const d = listDepth(lists, l.id);
+                const prefix = d > 0 ? '\u2007\u2007'.repeat(d) + '↳ ' : '';
+                return <option key={l.id} value={l.id}>{prefix}{l.name}</option>;
+              })}
             </select>
             <p className="text-xs text-gray-500">
-              Makes this a sub-list, e.g. Accounting &rsaquo; FOM Activities &rsaquo; Housing. Sub-lists
-              cannot contain further lists.
+              {addMode === 'folder'
+                ? 'Folders can hold lists and further folders, up to 3 levels deep.'
+                : 'Place inside a folder, or under a top-level list as a sub-list. Up to 3 levels deep.'}
             </p>
           </div>
-          <div className="space-y-1">
-            <label htmlFor="new-list-statusset" className="block text-sm font-medium text-gray-700">Status set</label>
-            <select id="new-list-statusset" value={newListStatusSetId} onChange={(e) => setNewListStatusSetId(e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm min-h-[44px]">
-              <option value="">— none yet —</option>
-              {statusSets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
-            </select>
-          </div>
+          {addMode !== 'folder' && (
+            <div className="space-y-1">
+              <label htmlFor="new-list-statusset" className="block text-sm font-medium text-gray-700">Status set</label>
+              <select id="new-list-statusset" value={newListStatusSetId} onChange={(e) => setNewListStatusSetId(e.target.value)} className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm min-h-[44px]">
+                <option value="">— none yet —</option>
+                {statusSets.map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </div>
+          )}
         </div>
         <div className="px-6 py-4 border-t border-gray-200 flex justify-end gap-3 bg-gray-50/50">
           <button onClick={() => { setShowAddList(false); setNewListParentId(''); }} className="px-4 py-2 text-sm font-medium text-gray-700 hover:text-gray-900">Cancel</button>
-          <button onClick={addList} disabled={savingList || !newListName.trim() || !newListSpaceId} className="px-5 py-2 text-sm font-medium rounded-lg bg-brand-dark text-white hover:bg-[#05391B] disabled:opacity-50">{savingList ? 'Adding…' : 'Add List'}</button>
+          <button onClick={addList} disabled={savingList || !newListName.trim() || !newListSpaceId} className="px-5 py-2 text-sm font-medium rounded-lg bg-brand-dark text-white hover:bg-[#05391B] disabled:opacity-50">{savingList ? 'Adding…' : addMode === 'folder' ? 'Add Folder' : 'Add List'}</button>
         </div>
       </Modal>
 
@@ -751,21 +841,53 @@ function SpacesAndLists({
 
       <ConfirmModal
         open={!!deleteListTarget}
-        title={(deleteListBlocked ?? 0) > 0 ? "Can't Delete List" : 'Delete List'}
+        title={deleteListBlocked === -1 || (deleteListBlocked ?? 0) > 0 ? "Can't Delete" : isFolder(deleteListTarget ?? {} as TaskList) ? 'Delete Folder' : 'Delete List'}
         message={
           deleteListTarget
-            ? deleteListBlocked === null
-              ? 'Could not check whether tasks still use this list. Try again.'
-              : deleteListBlocked > 0
-                ? `"${deleteListTarget.name}" still has ${deleteListBlocked} task(s). Move them to another list (or archive the list instead) before deleting it.`
-                : `Delete "${deleteListTarget.name}"? This can't be undone.`
+            ? deleteListBlocked === -1
+              ? `"${deleteListTarget.name}" has items inside it. Move or delete the ${descendantIds(lists, deleteListTarget.id).length} item(s) inside first.`
+              : deleteListBlocked === null
+                ? 'Could not check whether tasks still use this list. Try again.'
+                : deleteListBlocked > 0
+                  ? `"${deleteListTarget.name}" still has ${deleteListBlocked} task(s). Move them to another list (or archive the list instead) before deleting it.`
+                  : `Delete "${deleteListTarget.name}"? This can't be undone.`
             : ''
         }
-        confirmLabel={(deleteListBlocked ?? 0) > 0 || deleteListBlocked === null ? 'OK' : 'Delete'}
-        danger={!((deleteListBlocked ?? 0) > 0 || deleteListBlocked === null)}
-        onConfirm={(deleteListBlocked ?? 0) > 0 || deleteListBlocked === null ? () => setDeleteListTarget(null) : confirmDeleteList}
+        confirmLabel={deleteListBlocked === -1 || (deleteListBlocked ?? 0) > 0 || deleteListBlocked === null ? 'OK' : 'Delete'}
+        danger={!(deleteListBlocked === -1 || (deleteListBlocked ?? 0) > 0 || deleteListBlocked === null)}
+        onConfirm={deleteListBlocked === -1 || (deleteListBlocked ?? 0) > 0 || deleteListBlocked === null ? () => setDeleteListTarget(null) : confirmDeleteList}
         onCancel={() => setDeleteListTarget(null)}
       />
+
+      <Modal open={!!moveTarget} onClose={() => setMoveTarget(null)} labelledBy="move-node-title" widthClass="max-w-sm">
+        <div className="px-6 py-5 border-b border-gray-200"><h3 id="move-node-title" className="text-lg font-serif font-semibold text-gray-900">Move {moveTarget ? (isFolder(moveTarget) ? 'Folder' : 'List') : ''}</h3></div>
+        {moveTarget && (
+          <div className="p-6 space-y-4">
+            <p className="text-sm text-gray-700">Move <strong>{moveTarget.name}</strong> to a new location within this space.</p>
+            <div className="space-y-1">
+              <label htmlFor="move-parent" className="block text-sm font-medium text-gray-700">Inside</label>
+              <select
+                id="move-parent"
+                value={moveParentId}
+                onChange={(e) => setMoveParentId(e.target.value)}
+                className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm min-h-[44px]"
+              >
+                <option value="">— top level —</option>
+                {validParentOptions(lists, { spaceId: moveTarget.spaceId, kind: isFolder(moveTarget) ? 'folder' : 'list', nodeId: moveTarget.id }).map((l) => {
+                  const d = listDepth(lists, l.id);
+                  const prefix = d > 0 ? '\u2007\u2007'.repeat(d) + '↳ ' : '';
+                  return <option key={l.id} value={l.id}>{prefix}{l.name}</option>;
+                })}
+              </select>
+              <p className="text-xs text-gray-500">Moving across spaces is not supported (tasks denormalize spaceId).</p>
+            </div>
+          </div>
+        )}
+        <div className="px-6 py-4 border-t border-gray-200 flex justify-end gap-3 bg-gray-50/50">
+          <button onClick={() => setMoveTarget(null)} className="px-4 py-2 text-sm font-medium text-gray-700 hover:text-gray-900">Cancel</button>
+          <button onClick={confirmMove} disabled={savingMove} className="px-5 py-2 text-sm font-medium rounded-lg bg-brand-dark text-white hover:bg-[#05391B] disabled:opacity-50">{savingMove ? 'Moving…' : 'Move'}</button>
+        </div>
+      </Modal>
     </div>
   );
 }

@@ -1,6 +1,8 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 import type { Profile, Task, TaskList, TaskStatusSet } from '../../types';
+import { isFolder } from '../../types';
+import { pickerOptions } from '../../lib/taskFolders';
 import { defaultStatusFor } from '../../lib/taskStatuses';
 import { createTask } from '../../lib/tasks';
 import { useAuth } from '../../context/AuthContext';
@@ -44,9 +46,20 @@ export function TaskCreateModal({
   onCreated,
 }: TaskCreateModalProps) {
   const { user } = useAuth();
-  const activeLists = lists.filter((l) => !l.archived).sort((a, b) => a.order - b.order);
+  const pickerOpts = pickerOptions(lists, { sortBy: 'order' });
+  // Lists only (never folders), in the picker's own order so the default is the first one shown.
+  const activeLists = pickerOpts.filter((o) => !o.isFolder).map((o) => lists.find((l) => l.id === o.id)).filter((l): l is TaskList => Boolean(l));
+  const activePickerOpts = pickerOpts;
 
-  const [listId, setListId] = useState(defaultListId ?? activeLists[0]?.id ?? '');
+  const safeDefault = (id: string | null | undefined): string => {
+    if (id) {
+      const node = lists.find((l) => l.id === id);
+      if (node && !isFolder(node)) return id;
+    }
+    return activeLists[0]?.id ?? '';
+  };
+
+  const [listId, setListId] = useState(safeDefault(defaultListId));
   const [title, setTitle] = useState('');
   const [description, setDescription] = useState('');
   const [priority, setPriority] = useState<Task['priority']>(null);
@@ -59,7 +72,7 @@ export function TaskCreateModal({
   // Reset the form each time the dialog opens rather than on every render.
   useEffect(() => {
     if (!open) return;
-    setListId(defaultListId ?? activeLists[0]?.id ?? '');
+    setListId(safeDefault(defaultListId));
     setTitle('');
     setDescription('');
     setPriority(null);
@@ -166,7 +179,9 @@ export function TaskCreateModal({
                 required
                 className="block w-full pl-3 pr-8 py-2 text-sm border-gray-300 focus:outline-none focus:ring-brand-dark focus:border-brand-dark rounded-md border bg-gray-50"
               >
-                {activeLists.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+                {activePickerOpts.map((opt) => (
+                  <option key={opt.id} value={opt.id} disabled={opt.isFolder}>{opt.label}</option>
+                ))}
               </select>
             )}
           </div>

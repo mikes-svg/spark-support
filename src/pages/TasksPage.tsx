@@ -19,8 +19,9 @@ import { TaskCreateModal } from '../components/tasks/TaskCreateModal';
 import { listTasks, TASK_LISTS } from '../lib/tasks';
 import { getOrSeedStatusSets } from '../lib/taskStatuses';
 import { buildDueDateGroup, readStoredChoice, writeStoredChoice } from '../lib/taskGrouping';
-import { isTaskOverdue } from '../types';
+import { isTaskOverdue, isFolder } from '../types';
 import { todayStr } from '../lib/dates';
+import { pickerOptions, resolveListSelection } from '../lib/taskFolders';
 import type { Profile, Task, TaskList, TaskStatusSet, TaskStatusType } from '../types';
 
 type SortChoice = 'status' | 'due';
@@ -92,10 +93,23 @@ export function TasksPage() {
 
   // Options are drawn from the loaded tasks themselves (not the whole
   // directory/every list), so a dropdown never offers a choice that would
-  // immediately empty the table — same rule DashboardPage's assignee filter follows.
+  // immediately empty the table — plus ancestor folders of those lists so
+  // folder-level filtering works.
   const listOptions = useMemo(() => {
-    const ids = new Set(tasks.map((t) => t.listId));
-    return [...ids].map((id) => listsById[id]).filter((l): l is TaskList => Boolean(l)).sort((a, b) => a.name.localeCompare(b.name));
+    const taskListIds = new Set(tasks.map((t) => t.listId));
+    // Include ancestor folders of lists that have tasks
+    const relevantIds = new Set(taskListIds);
+    for (const lid of taskListIds) {
+      const node = listsById[lid];
+      if (!node) continue;
+      let cur = node;
+      while (cur.parentListId && listsById[cur.parentListId]) {
+        relevantIds.add(cur.parentListId);
+        cur = listsById[cur.parentListId];
+      }
+    }
+    const relevantLists = [...relevantIds].map((id) => listsById[id]).filter((l): l is TaskList => Boolean(l));
+    return pickerOptions(relevantLists, { includeArchived: true });
   }, [tasks, listsById]);
 
   const statusTypeOptions = useMemo(() => {
@@ -109,8 +123,17 @@ export function TasksPage() {
     return [...ids].map((id) => people[id]).filter((p): p is Profile => Boolean(p)).sort((a, b) => a.name.localeCompare(b.name));
   }, [tasks, people]);
 
+  // Resolve listFilter into a scope: single list or descendant list ids.
+  const resolvedListScope = useMemo(() => {
+    if (!listFilter) return undefined;
+    return resolveListSelection(lists, listFilter);
+  }, [listFilter, lists]);
+
   const matchesFilters = (t: Task) => {
-    if (listFilter && t.listId !== listFilter) return false;
+    if (resolvedListScope) {
+      if (resolvedListScope.listId && t.listId !== resolvedListScope.listId) return false;
+      if (resolvedListScope.listIds !== undefined && !resolvedListScope.listIds.includes(t.listId)) return false;
+    }
     if (statusFilter && t.statusType !== statusFilter) return false;
     if (assigneeFilter && !(t.assigneeIds ?? []).includes(assigneeFilter)) return false;
     if (overdueOnly && !isTaskOverdue(t, today)) return false;
@@ -163,7 +186,7 @@ export function TasksPage() {
                 className="block w-full sm:w-44 pl-9 pr-10 py-2 min-h-[44px] text-sm border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-brand-dark focus:border-brand-dark"
               >
                 <option value="">All lists</option>
-                {listOptions.map((l) => <option key={l.id} value={l.id}>{l.name}</option>)}
+                {listOptions.map((opt) => <option key={opt.id} value={opt.id}>{opt.label}</option>)}
               </select>
             </div>
           )}
@@ -278,7 +301,7 @@ export function TasksPage() {
         lists={lists}
         statusSets={statusSets}
         people={Object.values(people)}
-        defaultListId={listFilter || null}
+        defaultListId={listFilter && listsById[listFilter] && !isFolder(listsById[listFilter]) ? listFilter : null}
         onCreated={(task) => setTasks((prev) => [task, ...prev])}
       />
     </div>
