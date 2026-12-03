@@ -600,7 +600,7 @@ export function OnboardingPropertiesPage() {
           {subTab === 'notebook' ? (
             <NotebookPanel propertyId={property.id} />
           ) : subTab === 'dd' ? (
-            <DdMaterialsPanel key={property.id} propertyId={property.id} propertyName={property.name} canEdit={canEdit} templates={ddTemplates} />
+            <DdMaterialsPanel key={property.id} propertyId={property.id} propertyName={property.name} canEdit={canEdit} canManageTemplates={isSuperadmin} templates={ddTemplates} onTemplatesChange={setDdTemplates} />
           ) : (
           <>
           {/* Property header */}
