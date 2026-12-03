@@ -11,7 +11,6 @@ import {
 import { db } from './firebase';
 import { addDaysStr, diffDaysStr } from './dates';
 import { hasOnboardingAccess } from '../types';
-import { DEFAULT_DD_ITEMS } from './ddMaterialsDefaults';
 import type {
   OnboardingDdItem,
   OnboardingProperty,
@@ -320,17 +319,20 @@ export async function fetchDdItems(propertyId: string): Promise<OnboardingDdItem
 }
 
 /**
- * Copy the standard DD list into a property. Ids are derived from the property
- * and position, so two people opening an empty tab at once write the same docs
- * rather than doubling the list.
+ * Copy a DD Materials template's items into a property. Ids are derived from
+ * the property and template item, so two people applying the same template at
+ * once write the same docs rather than doubling the list.
  */
-export async function seedDdItems(propertyId: string): Promise<OnboardingDdItem[]> {
+export async function seedDdItems(
+  propertyId: string,
+  templateItems: { id: string; item: string }[],
+): Promise<OnboardingDdItem[]> {
   if (!db) throw new Error('Firestore is not configured.');
-  const items: OnboardingDdItem[] = DEFAULT_DD_ITEMS.map((item, i) => ({
-    id: `${propertyId}_dd_${i + 1}`,
+  const items: OnboardingDdItem[] = templateItems.map((t, i) => ({
+    id: `${propertyId}_dd_${t.id}`,
     propertyId,
     order: (i + 1) * 100,
-    item,
+    item: t.item,
     status: 'Outstanding',
     notes: '',
   }));

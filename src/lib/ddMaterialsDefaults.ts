@@ -1,7 +1,8 @@
 /**
- * The standard due-diligence request list sent to a seller, copied into each
- * property the first time its DD Materials tab is opened. Mirrors the "DD
- * Checklist" sheet of the acquisition workbook.
+ * The standard due-diligence request list sent to a seller: the starting
+ * content of the "Standard" DD Materials template, which is editable from
+ * Templates afterwards. Mirrors the "DD Checklist" sheet of the acquisition
+ * workbook.
  */
 export const DEFAULT_DD_ITEMS: string[] = [
   "The most recently completed ALTA survey of the Property, exception documents, violation notices, and all easements, liens, contracts and in place agreements affecting the Property.",
