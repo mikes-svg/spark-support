@@ -191,7 +191,7 @@ export interface OnboardingTask {
 
 // ─── Due-diligence materials ─────────────────────────────────────────────────
 // The seller's DD request list, one row per document requested. Each property
-// gets its own copy of the standard list the first time its tab is opened.
+// gets its own copy of a DD Materials template (see src/lib/ddTemplates.ts).
 
 export type DdStatus = 'Outstanding' | 'To Review' | 'Complete' | 'N/A';
 

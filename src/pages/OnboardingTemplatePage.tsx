@@ -10,6 +10,8 @@ import { PageSpinner } from '../components/PageSpinner';
 import { Modal } from '../components/Modal';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { ChecklistTable, type ChecklistRow } from '../components/onboarding/ChecklistTable';
+import { DdTemplatesView, TemplateKindTabs } from '../components/onboarding/DdTemplatesView';
+import { DD_TEMPLATE_KIND } from '../lib/ddTemplates';
 import {
   fetchTemplates,
   fetchTemplateItems,
@@ -20,7 +22,6 @@ import {
 } from '../lib/checklistTemplates';
 import {
   CHECKLISTS,
-  CHECKLIST_KINDS,
   fetchOnboardingPeople,
   orderBetween,
   renameSection,
@@ -29,11 +30,16 @@ import {
 } from '../lib/onboarding';
 
 /**
- * Every checklist template in one place: pick the checklist (PM Onboarding or
- * DD Inspections), then one of its named templates. The URL carries both, so a
- * template is linkable: /onboarding/templates/:kind/:templateId.
+ * Every onboarding template in one place: pick the list (PM Onboarding, DD
+ * Inspections or DD Materials), then one of its named templates. The URL
+ * carries both, so a template is linkable: /onboarding/templates/:kind/:templateId.
  */
 export function OnboardingTemplatePage() {
+  const { kind } = useParams<{ kind?: string }>();
+  return kind === DD_TEMPLATE_KIND ? <DdTemplatesView /> : <ChecklistTemplatesView />;
+}
+
+function ChecklistTemplatesView() {
   const { user } = useAuth();
   const canEdit = isSuperadminRole(user?.role);
   const navigate = useNavigate();
@@ -336,20 +342,7 @@ export function OnboardingTemplatePage() {
         <p className="text-sm text-red-700 bg-red-50 border border-red-200 px-4 py-3 rounded-md" role="alert">{actionError}</p>
       )}
 
-      {/* Which checklist's templates */}
-      <div className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-1">
-        {CHECKLIST_KINDS.map((k) => (
-          <button
-            key={k}
-            onClick={() => navigate(`/onboarding/templates/${k}`)}
-            className={`px-4 py-1.5 text-sm font-medium rounded-md transition-colors ${
-              kind === k ? 'bg-brand-dark text-white shadow-sm' : 'text-gray-600 hover:text-gray-900'
-            }`}
-          >
-            {CHECKLISTS[k].label}
-          </button>
-        ))}
-      </div>
+      <TemplateKindTabs active={kind} />
 
       {loading ? (
         <PageSpinner />

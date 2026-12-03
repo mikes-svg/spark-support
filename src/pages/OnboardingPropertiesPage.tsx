@@ -20,6 +20,7 @@ import {
   replaceTemplateRows,
   type ChecklistTemplate,
 } from '../lib/checklistTemplates';
+import { fetchDdTemplates, DD_TEMPLATE_LABEL, type DdTemplate } from '../lib/ddTemplates';
 import { todayStr } from '../lib/dates';
 import {
   CHECKLISTS,
@@ -39,6 +40,7 @@ import {
   orderBetween,
   isTaskDone,
   isOverdue,
+  seedDdItems,
   type ChecklistKind,
 } from '../lib/onboarding';
 
@@ -46,7 +48,7 @@ import {
 const SUB_TABS = [
   { key: 'onboarding', label: CHECKLISTS.onboarding.label },
   { key: 'inspections', label: CHECKLISTS.inspections.label },
-  { key: 'dd', label: 'DD Materials' },
+  { key: 'dd', label: DD_TEMPLATE_LABEL },
   { key: 'notebook', label: 'Notebook' },
 ] as const;
 
@@ -102,6 +104,10 @@ export function OnboardingPropertiesPage() {
   // Per kind: null = the first (default) template, '' = start empty, else an id.
   const [newTemplateIds, setNewTemplateIds] = useState<Record<ChecklistKind, string | null>>({ onboarding: null, inspections: null });
   const [applyTemplateId, setApplyTemplateId] = useState<string | null>(null);
+  // DD Materials templates, for the New Property picker and the empty DD tab.
+  const [ddTemplates, setDdTemplates] = useState<DdTemplate[]>([]);
+  // null = the first (Standard) template, '' = start empty, else an id.
+  const [newDdTemplateId, setNewDdTemplateId] = useState<string | null>(null);
   const [applying, setApplying] = useState(false);
   const [successNotice, setSuccessNotice] = useState('');
 
@@ -116,10 +122,13 @@ export function OnboardingPropertiesPage() {
         const [props, peeps] = await Promise.all([fetchProperties(), fetchOnboardingPeople()]);
         setProperties(props);
         setPeople(peeps);
-        const [onboardingTemplates, inspectionTemplates] = await Promise.all(
-          CHECKLIST_KINDS.map((k) => fetchTemplates(k, peeps)),
-        );
+        const [onboardingTemplates, inspectionTemplates, ddList] = await Promise.all([
+          fetchTemplates('onboarding', peeps),
+          fetchTemplates('inspections', peeps),
+          fetchDdTemplates(),
+        ]);
         setTemplateOptions({ onboarding: onboardingTemplates, inspections: inspectionTemplates });
+        setDdTemplates(ddList);
       } catch (err) {
         console.error('Failed to load onboarding properties:', err);
         setPropertiesError('Could not load properties. Please refresh.');
@@ -401,6 +410,16 @@ export function OnboardingPropertiesPage() {
           console.warn('Could not copy the inspections template into the new property:', err);
         }
       }
+      const ddId = newDdTemplateId === null ? (ddTemplates[0]?.id ?? '') : newDdTemplateId;
+      const ddTemplate = ddTemplates.find((t) => t.id === ddId);
+      if (ddTemplate) {
+        try {
+          await seedDdItems(created.id, ddTemplate.items);
+        } catch (err) {
+          // Not fatal: the empty DD Materials tab offers to apply a template.
+          console.warn('Could not copy the DD Materials template into the new property:', err);
+        }
+      }
       setProperties((prev) => [...prev, created]);
       setSubTab('onboarding');
       setTasks(createdTasks);
@@ -408,6 +427,7 @@ export function OnboardingPropertiesPage() {
       setNewName('');
       setNewClosingDate('');
       setNewTemplateIds({ onboarding: null, inspections: null });
+      setNewDdTemplateId(null);
       navigate(`/onboarding/properties/${created.id}`);
     } catch (err) {
       console.error('Failed to create property:', err);
@@ -580,7 +600,7 @@ export function OnboardingPropertiesPage() {
           {subTab === 'notebook' ? (
             <NotebookPanel propertyId={property.id} />
           ) : subTab === 'dd' ? (
-            <DdMaterialsPanel key={property.id} propertyId={property.id} propertyName={property.name} canEdit={canEdit} />
+            <DdMaterialsPanel key={property.id} propertyId={property.id} propertyName={property.name} canEdit={canEdit} templates={ddTemplates} />
           ) : (
           <>
           {/* Property header */}
@@ -769,6 +789,22 @@ export function OnboardingPropertiesPage() {
               </select>
             </div>
           ))}
+          <div>
+            <label htmlFor="new-property-template-dd" className="block text-sm font-medium text-gray-700 mb-1">
+              {DD_TEMPLATE_LABEL} template
+            </label>
+            <select
+              id="new-property-template-dd"
+              value={newDdTemplateId === null ? (ddTemplates[0]?.id ?? '') : newDdTemplateId}
+              onChange={(e) => setNewDdTemplateId(e.target.value)}
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-dark"
+            >
+              {ddTemplates.map((t) => (
+                <option key={t.id} value={t.id}>{t.name}</option>
+              ))}
+              <option value="">None — start empty</option>
+            </select>
+          </div>
         </div>
         <div className="px-6 py-4 border-t border-gray-200 flex justify-end gap-3 bg-gray-50/50">
           <button onClick={() => setShowNewModal(false)} className="px-4 py-2 text-sm font-medium text-gray-700 hover:text-gray-900">Cancel</button>

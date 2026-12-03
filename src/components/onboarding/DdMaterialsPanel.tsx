@@ -5,6 +5,7 @@ import { db } from '../../lib/firebase';
 import { DD_ITEMS, fetchDdItems, seedDdItems, deleteRows, orderBetween, isTaskDone } from '../../lib/onboarding';
 import { DD_STATUSES } from '../../types';
 import type { DdStatus, OnboardingDdItem } from '../../types';
+import type { DdTemplate } from '../../lib/ddTemplates';
 import { PageSpinner } from '../PageSpinner';
 import { ConfirmModal } from '../ConfirmModal';
 import { EditableText } from './ChecklistTable';
@@ -19,17 +20,21 @@ const STATUS_STYLES: Record<DdStatus, string> = {
 /**
  * The seller's due-diligence request list for one property: each document
  * asked for, whether it has come in, and notes on it. A property with no list
- * yet gets the standard one the first time an editor opens the tab.
+ * yet offers to start one from a DD Materials template.
  */
-export function DdMaterialsPanel({ propertyId, propertyName, canEdit }: {
+export function DdMaterialsPanel({ propertyId, propertyName, canEdit, templates }: {
   propertyId: string;
   propertyName: string;
   canEdit: boolean;
+  templates: DdTemplate[];
 }) {
   const [items, setItems] = useState<OnboardingDdItem[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
   const [deleteTarget, setDeleteTarget] = useState<OnboardingDdItem | null>(null);
+  const [applyTemplateId, setApplyTemplateId] = useState('');
+  const [applying, setApplying] = useState(false);
+  const applyTemplate = templates.find((t) => t.id === applyTemplateId) ?? templates[0] ?? null;
 
   useEffect(() => {
     let cancelled = false;
@@ -37,8 +42,7 @@ export function DdMaterialsPanel({ propertyId, propertyName, canEdit }: {
     setError('');
     (async () => {
       try {
-        let rows = await fetchDdItems(propertyId);
-        if (rows.length === 0 && canEdit) rows = await seedDdItems(propertyId);
+        const rows = await fetchDdItems(propertyId);
         if (!cancelled) setItems(rows);
       } catch (err) {
         console.error('Failed to load DD materials:', err);
@@ -48,7 +52,22 @@ export function DdMaterialsPanel({ propertyId, propertyName, canEdit }: {
       }
     })();
     return () => { cancelled = true; };
-  }, [propertyId, canEdit]);
+  }, [propertyId]);
+
+  /** Fill the empty list from the chosen template. */
+  const handleApplyTemplate = async () => {
+    if (!applyTemplate) return;
+    setApplying(true);
+    setError('');
+    try {
+      setItems(await seedDdItems(propertyId, applyTemplate.items));
+    } catch (err) {
+      console.error('Failed to apply DD template:', err);
+      setError('Could not apply that template. Please try again.');
+    } finally {
+      setApplying(false);
+    }
+  };
 
   /** Optimistically apply a patch, rolling back if the write fails. */
   const patchItem = async (item: OnboardingDdItem, patch: Partial<OnboardingDdItem>) => {
@@ -150,6 +169,33 @@ export function DdMaterialsPanel({ propertyId, propertyName, canEdit }: {
           ))}
         </div>
       </div>
+
+      {items.length === 0 && canEdit && applyTemplate && (
+        <div className="bg-white shadow-sm rounded-xl border border-gray-200 p-6 flex flex-wrap items-end gap-3">
+          <div className="flex-1 min-w-[14rem]">
+            <label htmlFor="apply-dd-template" className="block text-sm font-medium text-gray-700 mb-1">
+              Start this DD Materials list from a template
+            </label>
+            <select
+              id="apply-dd-template"
+              value={applyTemplate.id}
+              onChange={(e) => setApplyTemplateId(e.target.value)}
+              className="w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-dark"
+            >
+              {templates.map((t) => (
+                <option key={t.id} value={t.id}>{t.name}</option>
+              ))}
+            </select>
+          </div>
+          <button
+            onClick={handleApplyTemplate}
+            disabled={applying}
+            className="px-5 py-2 text-sm font-medium rounded-lg bg-brand-dark text-white hover:bg-[#05391B] disabled:opacity-50 transition-colors"
+          >
+            {applying ? 'Applying…' : 'Apply Template'}
+          </button>
+        </div>
+      )}
 
       <div className="bg-white shadow-sm rounded-xl border border-gray-200 overflow-hidden">
         <div className="overflow-x-auto">
