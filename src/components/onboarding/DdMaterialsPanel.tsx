@@ -1,13 +1,14 @@
 import { useEffect, useState } from 'react';
 import { doc, setDoc, updateDoc, serverTimestamp, collection } from 'firebase/firestore';
-import { Plus, Trash2, ChevronUp, ChevronDown } from 'lucide-react';
+import { Plus, Trash2, ChevronUp, ChevronDown, LayoutTemplate } from 'lucide-react';
 import { db } from '../../lib/firebase';
 import { DD_ITEMS, fetchDdItems, seedDdItems, deleteRows, orderBetween, isTaskDone } from '../../lib/onboarding';
 import { DD_STATUSES } from '../../types';
 import type { DdStatus, OnboardingDdItem } from '../../types';
-import type { DdTemplate } from '../../lib/ddTemplates';
+import { createDdTemplate, newDdTemplateItem, saveDdTemplate, DD_TEMPLATE_LABEL, type DdTemplate } from '../../lib/ddTemplates';
 import { PageSpinner } from '../PageSpinner';
 import { ConfirmModal } from '../ConfirmModal';
+import { Modal } from '../Modal';
 import { EditableText } from './ChecklistTable';
 
 const STATUS_STYLES: Record<DdStatus, string> = {
@@ -22,11 +23,14 @@ const STATUS_STYLES: Record<DdStatus, string> = {
  * asked for, whether it has come in, and notes on it. A property with no list
  * yet offers to start one from a DD Materials template.
  */
-export function DdMaterialsPanel({ propertyId, propertyName, canEdit, templates }: {
+export function DdMaterialsPanel({ propertyId, propertyName, canEdit, canManageTemplates, templates, onTemplatesChange }: {
   propertyId: string;
   propertyName: string;
   canEdit: boolean;
+  /** Superadmins may save this list as a DD Materials template. */
+  canManageTemplates: boolean;
   templates: DdTemplate[];
+  onTemplatesChange: (next: DdTemplate[]) => void;
 }) {
   const [items, setItems] = useState<OnboardingDdItem[]>([]);
   const [loading, setLoading] = useState(true);
@@ -34,6 +38,12 @@ export function DdMaterialsPanel({ propertyId, propertyName, canEdit, templates 
   const [deleteTarget, setDeleteTarget] = useState<OnboardingDdItem | null>(null);
   const [applyTemplateId, setApplyTemplateId] = useState('');
   const [applying, setApplying] = useState(false);
+  const [showSave, setShowSave] = useState(false);
+  const [savingTemplate, setSavingTemplate] = useState(false);
+  const [saveMode, setSaveMode] = useState<'new' | 'replace'>('new');
+  const [saveName, setSaveName] = useState('');
+  const [replaceId, setReplaceId] = useState('');
+  const [successNotice, setSuccessNotice] = useState('');
   const applyTemplate = templates.find((t) => t.id === applyTemplateId) ?? templates[0] ?? null;
 
   useEffect(() => {
@@ -66,6 +76,42 @@ export function DdMaterialsPanel({ propertyId, propertyName, canEdit, templates 
       setError('Could not apply that template. Please try again.');
     } finally {
       setApplying(false);
+    }
+  };
+
+  const openSaveTemplate = () => {
+    setSuccessNotice('');
+    setSaveMode('new');
+    setSaveName(propertyName);
+    setReplaceId(templates[0]?.id ?? '');
+    setShowSave(true);
+  };
+
+  /** Save this list's items as a new template, or over an existing one. */
+  const confirmSaveTemplate = async () => {
+    if (saveMode === 'new' && !saveName.trim()) return;
+    const replaced = templates.find((t) => t.id === replaceId);
+    if (saveMode === 'replace' && !replaced) return;
+    setShowSave(false);
+    setSavingTemplate(true);
+    setError('');
+    setSuccessNotice('');
+    try {
+      if (saveMode === 'new') {
+        const created = await createDdTemplate(saveName.trim(), items);
+        onTemplatesChange([...templates, created]);
+        setSuccessNotice(`Saved “${propertyName}” as a new ${DD_TEMPLATE_LABEL} template, “${created.name}”.`);
+      } else if (replaced) {
+        const next = { ...replaced, items: items.map((i) => newDdTemplateItem(i.item)) };
+        await saveDdTemplate(next);
+        onTemplatesChange(templates.map((t) => (t.id === next.id ? next : t)));
+        setSuccessNotice(`The “${replaced.name}” ${DD_TEMPLATE_LABEL} template was replaced with “${propertyName}”'s list. Existing properties are unchanged.`);
+      }
+    } catch (err) {
+      console.error('Failed to save DD list as template:', err);
+      setError('Could not save this list as a template. Please try again.');
+    } finally {
+      setSavingTemplate(false);
     }
   };
 
@@ -144,16 +190,32 @@ export function DdMaterialsPanel({ propertyId, propertyName, canEdit, templates 
 
   return (
     <div className="space-y-6">
+      {successNotice && (
+        <p className="text-sm text-emerald-800 bg-emerald-50 border border-emerald-200 px-4 py-3 rounded-md" role="status">{successNotice}</p>
+      )}
       {error && (
         <p className="text-sm text-red-700 bg-red-50 border border-red-200 px-4 py-3 rounded-md" role="alert">{error}</p>
       )}
 
       <div className="bg-white shadow-sm rounded-xl border border-gray-200 p-6 space-y-4">
-        <div>
-          <h1 className="text-2xl font-serif font-semibold text-gray-900">{propertyName}</h1>
-          <p className="mt-1 text-sm text-gray-500">
-            DD request list · {doneCount} of {items.length} items complete or N/A
-          </p>
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h1 className="text-2xl font-serif font-semibold text-gray-900">{propertyName}</h1>
+            <p className="mt-1 text-sm text-gray-500">
+              DD request list · {doneCount} of {items.length} items complete or N/A
+            </p>
+          </div>
+          {canManageTemplates && (
+            <button
+              onClick={openSaveTemplate}
+              disabled={savingTemplate || items.length === 0}
+              title={`Save this list as a ${DD_TEMPLATE_LABEL} template`}
+              className="inline-flex items-center px-3 py-2 border border-gray-300 text-sm font-medium rounded-md text-gray-700 bg-white hover:bg-gray-50 shadow-sm transition-colors disabled:opacity-50"
+            >
+              <LayoutTemplate className="h-4 w-4 mr-2" />
+              {savingTemplate ? 'Saving…' : 'Save as Template'}
+            </button>
+          )}
         </div>
         <div className="w-full bg-gray-100 rounded-full h-2 overflow-hidden">
           <div
@@ -311,6 +373,59 @@ export function DdMaterialsPanel({ propertyId, propertyName, canEdit, templates 
           </div>
         )}
       </div>
+
+      <Modal open={showSave} onClose={() => setShowSave(false)} labelledBy="save-dd-template-title" widthClass="max-w-md">
+        <div className="px-6 py-5 border-b border-gray-200">
+          <h3 id="save-dd-template-title" className="text-lg font-serif font-semibold text-gray-900">Save as {DD_TEMPLATE_LABEL} Template</h3>
+          <p className="mt-1 text-sm text-gray-500">
+            The {items.length} items carry over in order; statuses and notes don't. Existing properties keep their lists.
+          </p>
+        </div>
+        <div className="p-6 space-y-4">
+          <label className="flex items-start gap-2 text-sm text-gray-700">
+            <input type="radio" name="save-dd-mode" checked={saveMode === 'new'} onChange={() => setSaveMode('new')} className="mt-1" />
+            <span className="flex-1">
+              Save as a new template
+              <input
+                aria-label="New template name"
+                value={saveName}
+                onFocus={() => setSaveMode('new')}
+                onChange={(e) => setSaveName(e.target.value)}
+                className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-dark"
+              />
+            </span>
+          </label>
+          {templates.length > 0 && (
+            <label className="flex items-start gap-2 text-sm text-gray-700">
+              <input type="radio" name="save-dd-mode" checked={saveMode === 'replace'} onChange={() => setSaveMode('replace')} className="mt-1" />
+              <span className="flex-1">
+                Replace an existing template
+                <select
+                  aria-label="Template to replace"
+                  value={replaceId}
+                  onFocus={() => setSaveMode('replace')}
+                  onChange={(e) => setReplaceId(e.target.value)}
+                  className="mt-1 w-full border border-gray-300 rounded-lg px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-brand-dark"
+                >
+                  {templates.map((t) => (
+                    <option key={t.id} value={t.id}>{t.name}</option>
+                  ))}
+                </select>
+              </span>
+            </label>
+          )}
+        </div>
+        <div className="px-6 py-4 border-t border-gray-200 flex justify-end gap-3 bg-gray-50/50">
+          <button onClick={() => setShowSave(false)} className="px-4 py-2 text-sm font-medium text-gray-700 hover:text-gray-900">Cancel</button>
+          <button
+            onClick={confirmSaveTemplate}
+            disabled={saveMode === 'new' ? !saveName.trim() : !replaceId}
+            className="px-5 py-2 text-sm font-medium rounded-lg bg-brand-dark text-white hover:bg-[#05391B] disabled:opacity-50 transition-colors"
+          >
+            {saveMode === 'new' ? 'Create Template' : 'Replace Template'}
+          </button>
+        </div>
+      </Modal>
 
       <ConfirmModal
         open={deleteTarget !== null}
