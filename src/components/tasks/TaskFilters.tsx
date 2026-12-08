@@ -4,6 +4,7 @@ import { ChevronDown, Search, X } from 'lucide-react';
 import { db } from '../../lib/firebase';
 import { addDaysStr, todayStr } from '../../lib/dates';
 import { pickerOptions, resolveListSelection } from '../../lib/taskFolders';
+import { clearListSelection, hasListSelection, isListFilterLocked, withSpace } from '../../lib/taskFilterScope';
 import type { Profile, TaskFilter, TaskList, TaskPriority, TaskStatusSet, TaskStatusType, TaskTag } from '../../types';
 
 /**
@@ -142,6 +143,16 @@ export function TaskFilters({ value, onChange, lists, statusSets, people, hide =
     ? Object.keys(spaceNames)
     : [...new Set(lists.map((l) => l.spaceId))]
   ).sort((a, b) => (spaceNames[a] ?? a).localeCompare(spaceNames[b] ?? b));
+  // Lists only make sense inside a space: with the space picker on screen and
+  // "All spaces" chosen, the list picker is locked and any list selection is
+  // dropped so no hidden list filter stays applied.
+  const spacePickerShown = show('space') && spaceIds.length > 1;
+  const listLocked = isListFilterLocked(spacePickerShown, value.spaceId);
+  const mustClearList = listLocked && hasListSelection(value);
+  useEffect(() => {
+    if (mustClearList) onChange(clearListSelection(value));
+  }, [mustClearList, value, onChange]);
+
   const listPickerOpts = pickerOptions(lists, { spaceId: value.spaceId ?? undefined, includeArchived: true });
   const sortedPeople = [...people].sort((a, b) => (a.name || '').localeCompare(b.name || ''));
   const tagIds = tags.map((t) => t.id);
@@ -229,10 +240,10 @@ export function TaskFilters({ value, onChange, lists, statusSets, people, hide =
         </div>
       )}
 
-      {show('space') && spaceIds.length > 1 && (
+      {spacePickerShown && (
         <select
           value={value.spaceId ?? ''}
-          onChange={(e) => patch({ spaceId: e.target.value || null, listId: null, folderId: null, listIds: undefined })}
+          onChange={(e) => onChange(withSpace(value, e.target.value || null))}
           aria-label="Filter by space"
           className="min-h-[44px] sm:min-h-0 px-3 py-2 text-sm border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-brand-dark focus:border-brand-dark"
         >
@@ -245,16 +256,18 @@ export function TaskFilters({ value, onChange, lists, statusSets, people, hide =
 
       {show('list') && lists.length > 0 && (
         <select
-          value={value.folderId ?? value.listId ?? ''}
+          value={listLocked ? '' : (value.folderId ?? value.listId ?? '')}
+          disabled={listLocked}
+          title={listLocked ? 'Pick a space first' : undefined}
           onChange={(e) => {
             const sel = resolveListSelection(lists, e.target.value);
             patch({ listId: sel.listId, folderId: sel.folderId, listIds: sel.listIds });
           }}
           aria-label="Filter by list"
-          className="min-h-[44px] sm:min-h-0 px-3 py-2 text-sm border border-gray-300 rounded-md bg-white focus:outline-none focus:ring-brand-dark focus:border-brand-dark"
+          className="min-h-[44px] sm:min-h-0 px-3 py-2 text-sm border border-gray-300 rounded-md bg-white disabled:bg-gray-100 disabled:text-gray-400 disabled:cursor-not-allowed focus:outline-none focus:ring-brand-dark focus:border-brand-dark"
         >
-          <option value="">All lists</option>
-          {listPickerOpts.map((opt) => (
+          <option value="">{listLocked ? 'Pick a space first' : 'All lists'}</option>
+          {!listLocked && listPickerOpts.map((opt) => (
             <option key={opt.id} value={opt.id}>{opt.label}</option>
           ))}
         </select>
