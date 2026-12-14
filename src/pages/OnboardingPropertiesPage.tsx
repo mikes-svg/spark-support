@@ -13,6 +13,7 @@ import { ChecklistTable, type ChecklistRow } from '../components/onboarding/Chec
 import { PostponeModal } from '../components/onboarding/PostponeModal';
 import { NotebookPanel } from '../components/notebook/NotebookPanel';
 import { DdMaterialsPanel } from '../components/onboarding/DdMaterialsPanel';
+import { VendorsPanel } from '../components/onboarding/VendorsPanel';
 import {
   fetchTemplates,
   fetchTemplateItems,
@@ -49,6 +50,7 @@ const SUB_TABS = [
   { key: 'onboarding', label: CHECKLISTS.onboarding.label },
   { key: 'inspections', label: CHECKLISTS.inspections.label },
   { key: 'dd', label: DD_TEMPLATE_LABEL },
+  { key: 'vendors', label: 'Vendors' },
   { key: 'notebook', label: 'Notebook' },
 ] as const;
 
@@ -582,7 +584,7 @@ export function OnboardingPropertiesPage() {
         </div>
       ) : (
         <>
-          {/* PM Onboarding / DD Inspections / DD Materials / Notebook sub-tabs */}
+          {/* PM Onboarding / DD Inspections / DD Materials / Vendors / Notebook sub-tabs */}
           <div className="inline-flex rounded-lg border border-gray-200 bg-gray-50 p-1">
             {SUB_TABS.map(({ key, label }) => (
               <button
@@ -599,6 +601,8 @@ export function OnboardingPropertiesPage() {
 
           {subTab === 'notebook' ? (
             <NotebookPanel propertyId={property.id} />
+          ) : subTab === 'vendors' ? (
+            <VendorsPanel key={property.id} propertyId={property.id} propertyName={property.name} canEdit={canEdit} />
           ) : subTab === 'dd' ? (
             <DdMaterialsPanel key={property.id} propertyId={property.id} propertyName={property.name} canEdit={canEdit} canManageTemplates={isSuperadmin} templates={ddTemplates} onTemplatesChange={setDdTemplates} />
           ) : (

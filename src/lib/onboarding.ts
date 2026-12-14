@@ -13,6 +13,7 @@ import { addDaysStr, diffDaysStr } from './dates';
 import { hasOnboardingAccess } from '../types';
 import type {
   OnboardingDdItem,
+  OnboardingVendor,
   OnboardingProperty,
   OnboardingTask,
   OnboardingTemplateItem,
@@ -23,6 +24,7 @@ export const PROPERTIES = 'onboardingProperties';
 export const TASKS = 'onboardingTasks';
 export const TEMPLATE = 'onboardingTemplate';
 export const DD_ITEMS = 'onboardingDdItems';
+export const VENDORS = 'onboardingVendors';
 export const INSPECTION_TASKS = 'inspectionTasks';
 export const INSPECTION_TEMPLATE = 'inspectionTemplate';
 
@@ -245,13 +247,14 @@ export async function applyClosingDate(
   return { onboarding: updated(lists[0]), inspections: updated(lists[1]) };
 }
 
-/** Delete a property and everything under it: both checklists and its DD list. */
+/** Delete a property and everything under it: both checklists, its DD list and its vendors. */
 export async function deletePropertyWithTasks(propertyId: string): Promise<void> {
   if (!db) throw new Error('Firestore is not configured.');
   for (const kind of CHECKLIST_KINDS) {
     await deleteRows(CHECKLISTS[kind].tasks, await fetchTasksForProperty(propertyId, kind));
   }
   await deleteRows(DD_ITEMS, await fetchDdItems(propertyId));
+  await deleteRows(VENDORS, await fetchVendors(propertyId));
   const batch = writeBatch(db);
   batch.delete(doc(db, PROPERTIES, propertyId));
   await batch.commit();
@@ -340,4 +343,16 @@ export async function seedDdItems(
     batch.set(doc(db!, DD_ITEMS, id), { ...data, createdAt: serverTimestamp(), updatedAt: serverTimestamp() }),
   );
   return items;
+}
+
+/**
+ * A property's vendors. Filtered on propertyId alone and sorted here, so it
+ * needs no composite index.
+ */
+export async function fetchVendors(propertyId: string): Promise<OnboardingVendor[]> {
+  if (!db) return [];
+  const snap = await getDocs(query(collection(db, VENDORS), where('propertyId', '==', propertyId)));
+  return snap.docs
+    .map((d) => ({ id: d.id, ...d.data() } as OnboardingVendor))
+    .sort((a, b) => a.order - b.order);
 }

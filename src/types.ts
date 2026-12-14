@@ -206,6 +206,19 @@ export interface OnboardingDdItem {
   notes: string;
 }
 
+/** A vendor serving one property — a row on its Vendors tab. */
+export interface OnboardingVendor {
+  id: string;
+  propertyId: string;
+  order: number;
+  fullName: string;
+  companyName: string;
+  email: string;
+  phone: string;
+  serviceType: string;
+  notes: string;
+}
+
 // ─── Property notebooks ──────────────────────────────────────────────────────
 // One notebook per property, owned by its creator and private until shared.
 // `body` on a page is JSON.stringify(<TipTap doc>) — a string, so Firestore's
