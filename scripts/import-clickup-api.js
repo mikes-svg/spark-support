@@ -209,9 +209,14 @@ function inferRecurrence(dueDays) {
   else if (gap >= 85 && gap <= 95) recurrence = { freq: 'monthly', interval: 3, monthlyMode: 'day-of-month', dayOfMonth: monthDay(days) };
   else if (gap >= 170 && gap <= 190) recurrence = { freq: 'monthly', interval: 6, monthlyMode: 'day-of-month', dayOfMonth: monthDay(days) };
   else if (gap >= 355 && gap <= 375) recurrence = { freq: 'yearly', interval: 1 };
-  else recurrence = { freq: 'custom', interval: gap };
+  // A gap that matches no calendar rhythm (e.g. 456 days: an annual task whose
+  // due date moved from Oct 1 to Dec 31) is NOT saved as "every N days". The
+  // Oct 2026 Accounting import did exactly that, and those series then minted
+  // next occurrences on the wrong dates. Such titles are reported for manual
+  // review and imported without a series.
+  else recurrence = null;
 
-  return { recurrence, confidence, gap, samples: days.length, firstDate: days[0], lastDate: days[days.length - 1] };
+  return { recurrence, confidence, gap, samples: days.length, dates: days, firstDate: days[0], lastDate: days[days.length - 1] };
 }
 
 /** Day-of-month for a monthly series; "last" when the copies ride the month end. */
@@ -469,6 +474,7 @@ async function main() {
   // ── Recurrence (needs --history) ──
   const seriesWrites = [];
   const oneOffsWithHistory = [];
+  const needsReview = []; // titles whose due-date spacing matches no known rhythm
   if (history) {
     const histByList = new Map(history.lists.map((l) => [`ls_clickup_${l.id}`, l.tasks]));
     const groups = new Map(); // listId||title -> { open: taskWrite[], dueDays: [] }
@@ -490,6 +496,11 @@ async function main() {
     for (const [key, g] of groups) {
       const inferred = inferRecurrence([...g.dueDays]);
       if (!inferred) { if (g.copies > 1) oneOffsWithHistory.push({ key, copies: g.copies }); continue; }
+      if (!inferred.recurrence) {
+        const titles = [...new Set(g.open.map((t) => t.title))];
+        needsReview.push({ list: (listById.get(g.open[0].listId) || {}).name || g.open[0].listId, title: titles[0], ...inferred });
+        continue; // imported as ordinary tasks; the series is set up by hand
+      }
       const open = [...g.open].sort((a, b) => String(a.dueDate).localeCompare(String(b.dueDate)));
       const latest = open[open.length - 1];
       const list = listById.get(latest.listId);
@@ -507,6 +518,16 @@ async function main() {
           subtaskTemplate: subtasks.map((s, i) => ({ title: s.title, order: s.order ?? i * 100 })),
         },
         recurrence: inferred.recurrence,
+        // Yearly dates are derived from the anchor's month and day, so pin it to
+        // the latest open copy's due date (the occurrence the series continues from).
+        anchorDate: latest.dueDate || inferred.lastDate || null,
+        // What the schedule was inferred from, kept so a wrong guess can be traced.
+        importInference: {
+          source: 'clickup-history-due-dates',
+          dates: inferred.dates,
+          gapDays: inferred.gap,
+          confidence: inferred.confidence,
+        },
         // on-completion, whatever the ClickUp dialog says. The history shows
         // every next copy's date_created equal to the previous copy's date_done
         // to the second — for series labelled "On a schedule" and "On status
@@ -558,6 +579,10 @@ async function main() {
     out(`  ${r.confidence === 'low' ? '?? ' : '   '}${r.list} › ${s.name}  — ${describe(s.recurrence)}  (${r.samples} dates ${r.firstDate}→${r.lastDate}, ${r.copies} copies, ${r.openCount} open)`);
   }
   if (oneOffsWithHistory.length) out(`  ${oneOffsWithHistory.length} titles have closed copies but only one due date — imported as one-offs.`);
+  if (needsReview.length) {
+    out(`\nNeeds manual review — due-date spacing matches no known rhythm, imported WITHOUT a series: ${needsReview.length}`);
+    for (const r of needsReview) out(`  !! ${r.list} › ${r.title}  — gap ${r.gap} days (${r.samples} dates: ${r.dates.join(', ')})`);
+  }
   out(`\nTasks: ${taskWrites.length}  (${taskWrites.filter((t) => t.seriesId).length} linked to a series, ${taskWrites.filter((t) => t.dueTime).length} with a time of day, ${subtaskCount} subtasks folded in)`);
   out(`Comments: ${commentWrites.length}   Events: ${eventWrites.length}   Tags: ${tags.size}`);
   if (warnings.length) { out(`\nWarnings (${warnings.length}):`); warnings.forEach((w) => out(`  - ${w}`)); }
@@ -624,4 +649,6 @@ function customFieldText(f) {
   }
 }
 
-main().catch((err) => { console.error('Import failed:', err); process.exit(1); });
+if (require.main === module) main().catch((err) => { console.error('Import failed:', err); process.exit(1); });
+
+module.exports = { inferRecurrence };

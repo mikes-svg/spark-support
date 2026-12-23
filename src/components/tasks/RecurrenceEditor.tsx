@@ -270,6 +270,14 @@ export function RecurrenceEditor({ value, onChange, disabled = false }: Recurren
         </div>
       </div>
 
+      {freq === 'custom' && Number(value.recurrence.interval) > 99 && (
+        <p role="status" className="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-md px-3 py-2">
+          This repeats every {value.recurrence.interval} days, which is longer than the 99 days this
+          editor normally allows. It may have come from the ClickUp import with the wrong schedule —
+          check it, and switch to Yearly, Monthly or another frequency if that fits better.
+        </p>
+      )}
+
       {showWeekdays && (
         <div>
           <span className={labelClass}>On these days</span>
