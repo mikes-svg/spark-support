@@ -21,17 +21,18 @@ import { StageEditor } from '../components/tasks/StageEditor';
 import { TaskComments } from '../components/tasks/TaskComments';
 import { TaskActivity } from '../components/tasks/TaskActivity';
 import { TaskAttachments } from '../components/tasks/TaskAttachments';
-import { getTask, updateTask, deleteTask, setStatus, toggleSubtask, canEditTask, TASK_LISTS } from '../lib/tasks';
+import { getTask, updateTask, deleteTask, setStatus, toggleSubtask, canEditTask, TASK_LISTS, TASK_SPACES } from '../lib/tasks';
 import { getOrSeedStatusSets } from '../lib/taskStatuses';
 import { RecurrenceEditor } from '../components/tasks/RecurrenceEditor';
 import {
-  getSeriesForTask, makeTaskRecurring, updateSeries, stopSeries, resumeSeries,
+  getSeriesForTask, makeTaskRecurring, seriesPayloadFromTask, updateSeries, stopSeries, resumeSeries,
   type SeriesSettings,
 } from '../lib/taskSeries';
+import { applySeriesPatch, moveTaskToList, planTaskMove } from '../lib/taskMove';
 import type { TaskSeries } from '../types';
-import { isSuperadminRole } from '../types';
-import { listPathLabel } from '../lib/taskFolders';
-import type { Profile, Task, TaskList, TaskStatusSet } from '../types';
+import { isAdminRole, isSuperadminRole } from '../types';
+import { listPathLabel, pickerOptions } from '../lib/taskFolders';
+import type { Profile, Task, TaskList, TaskSpace, TaskStatusSet } from '../types';
 
 type Tab = 'comments' | 'activity' | 'attachments';
 
@@ -58,6 +59,13 @@ export function TaskDetailPage() {
   const [actionError, setActionError] = useState('');
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
   const [tab, setTab] = useState<Tab>('comments');
+  // "Move to list": spaces only label the picker's groups, so failing to load
+  // them degrades to an ungrouped picker rather than breaking the page.
+  const [spaces, setSpaces] = useState<TaskSpace[]>([]);
+  const [moveOpen, setMoveOpen] = useState(false);
+  const [moveTarget, setMoveTarget] = useState('');
+  const [moving, setMoving] = useState(false);
+  const [moveNotice, setMoveNotice] = useState('');
 
   useEffect(() => {
     if (!id || !db) { setLoading(false); return; }
@@ -65,17 +73,19 @@ export function TaskDetailPage() {
 
     async function load() {
       try {
-        const [taskData, listsSnap, sets, peopleSnap] = await Promise.all([
+        const [taskData, listsSnap, sets, peopleSnap, spacesSnap] = await Promise.all([
           getTask(id!),
           getDocs(collection(db!, TASK_LISTS)),
           getOrSeedStatusSets(),
           getDocs(collection(db!, 'profiles')),
+          getDocs(collection(db!, TASK_SPACES)).catch(() => null),
         ]);
         if (cancelled) return;
         if (!taskData) { setNotFound(true); return; }
         setTask(taskData);
         setLists(listsSnap.docs.map((d) => ({ id: d.id, ...d.data() } as TaskList)));
         setStatusSets(sets);
+        setSpaces(spacesSnap ? spacesSnap.docs.map((d) => ({ id: d.id, ...d.data() } as TaskSpace)) : []);
         setPeople(
           peopleSnap.docs
             .map((d) => ({ id: d.id, ...d.data() } as Profile))
@@ -184,7 +194,9 @@ export function TaskDetailPage() {
       if (next && !series) {
         const seriesId = await makeTaskRecurring(task, next, user.id);
         setTask({ ...task, seriesId });
-        setSeries({ id: seriesId, name: task.title, payload: {}, creatorId: user.id, ...next } as TaskSeries);
+        // Mirror the payload that was actually saved. A placeholder `{}` here used
+        // to ride back out through the editor and overwrite the real one.
+        setSeries({ id: seriesId, name: task.title, payload: seriesPayloadFromTask(task), creatorId: user.id, ...next } as TaskSeries);
       } else if (next && series) {
         await updateSeries(series.id, next);
         setSeries({ ...series, ...next });
@@ -223,6 +235,69 @@ export function TaskDetailPage() {
       console.error('Failed to resume the series:', err);
       setSeriesError('Could not resume repeating. Please try again.');
     } finally { setSeriesSaving(false); }
+  };
+
+  /**
+   * The picker, grouped by space. Archived spaces are left out (unless the task
+   * is already in one) and folders come back disabled from pickerOptions.
+   */
+  const knownSpaceIds = new Set(spaces.map((s) => s.id));
+  const moveGroups = [
+    ...[...spaces]
+      .sort((a, b) => ((a.order ?? 0) - (b.order ?? 0)) || (a.name || '').localeCompare(b.name || ''))
+      .filter((s) => !s.archived || s.id === task.spaceId)
+      .map((s) => ({ key: s.id, label: s.name, options: pickerOptions(lists, { spaceId: s.id, sortBy: 'order' }) })),
+    {
+      key: '__other__',
+      label: spaces.length ? 'Other' : '',
+      options: pickerOptions(lists.filter((l) => !knownSpaceIds.has(l.spaceId)), { sortBy: 'order' }),
+    },
+  ].filter((g) => g.options.length > 0);
+  const currentListInPicker = moveGroups.some((g) => g.options.some((o) => o.id === task.listId));
+  const canMoveTo = Boolean(moveTarget) && moveTarget !== task.listId
+    && moveGroups.some((g) => g.options.some((o) => o.id === moveTarget && !o.disabled));
+  // Preview only — moveTaskToList re-plans against fresh reads before writing.
+  const movePreview = canMoveTo && user
+    ? planTaskMove({ task, targetListId: moveTarget, lists, statusSets, series, uid: user.id, isAdmin: isAdminRole(user.role) })
+    : null;
+
+  const openMove = () => {
+    setMoveTarget(task.listId);
+    setMoveNotice('');
+    setMoveOpen(true);
+  };
+
+  /**
+   * Move this task to another list. One batch moves the task and repoints its
+   * series, so future occurrences follow it; earlier occurrences stay put.
+   */
+  const handleMove = async () => {
+    if (!task || !user || moving || !canMoveTo) return;
+    setMoving(true);
+    setActionError('');
+    setMoveNotice('');
+    try {
+      const result = await moveTaskToList(task.id, moveTarget, { uid: user.id, isAdmin: isAdminRole(user.role) });
+      if (result.moved) {
+        let nextTask: Task = { ...task, ...result.taskPatch };
+        if (result.completedAt !== 'keep') {
+          // completedAt was stamped or cleared server-side; read it back.
+          nextTask = (await getTask(task.id).catch(() => null)) ?? nextTask;
+        }
+        setTask(nextTask);
+        if (series && result.seriesPatch) setSeries(applySeriesPatch(series, result.seriesPatch));
+        const path = listPathLabel(lists, result.taskPatch.listId) || 'the new list';
+        setMoveNotice(
+          `Moved to ${path}.${result.seriesMissing ? ' Its repeat schedule could not be found, so only this task was moved.' : ''}`,
+        );
+      }
+      setMoveOpen(false);
+    } catch (err) {
+      console.error('Failed to move task:', err);
+      setActionError(err instanceof Error && err.message ? err.message : 'Failed to move the task. Please try again.');
+    } finally {
+      setMoving(false);
+    }
   };
 
   /**
@@ -287,7 +362,70 @@ export function TaskDetailPage() {
             {task.seriesId && (
               <span className="inline-flex items-center gap-1"><Repeat className="h-3 w-3" />Recurring</span>
             )}
+            {canEdit && !moveOpen && (
+              <button
+                type="button"
+                onClick={openMove}
+                className="shrink-0 font-medium text-gray-600 hover:text-brand-dark underline underline-offset-2"
+              >
+                Move to list
+              </button>
+            )}
           </div>
+          {canEdit && moveOpen && (
+            <div className="mt-2 space-y-1.5">
+              <div className="flex flex-wrap items-center gap-2">
+                <select
+                  aria-label="Move to list"
+                  value={moveTarget}
+                  onChange={(e) => setMoveTarget(e.target.value)}
+                  disabled={moving}
+                  className="block w-full max-w-sm pl-3 pr-8 py-1.5 text-sm border-gray-300 focus:outline-none focus:ring-brand-dark focus:border-brand-dark rounded-md border bg-gray-50"
+                >
+                  {!currentListInPicker && (
+                    <option value={task.listId} disabled>
+                      {list ? (listPathLabel(lists, list.id) || list.name) : 'Current list'}
+                    </option>
+                  )}
+                  {moveGroups.map((g) => {
+                    const options = g.options.map((o) => (
+                      <option key={o.id} value={o.id} disabled={o.disabled}>
+                        {o.label}{o.id === task.listId ? ' (current)' : ''}
+                      </option>
+                    ));
+                    return g.label ? <optgroup key={g.key} label={g.label}>{options}</optgroup> : options;
+                  })}
+                </select>
+                <button
+                  type="button"
+                  onClick={handleMove}
+                  disabled={!canMoveTo || moving}
+                  className="px-3 py-1.5 text-sm font-medium rounded-lg bg-brand-dark text-white hover:bg-[#05391B] transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
+                >
+                  {moving ? 'Moving…' : 'Move'}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setMoveOpen(false)}
+                  disabled={moving}
+                  className="px-3 py-1.5 text-sm font-medium rounded-lg border border-gray-300 bg-white text-gray-700 hover:bg-gray-50 transition-colors disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+              </div>
+              {task.seriesId && (
+                <p className="text-xs text-gray-500">Future occurrences will also be created in the new list.</p>
+              )}
+              {movePreview?.ok && !movePreview.noop && movePreview.statusChanged && (
+                <p className="text-xs text-gray-500">
+                  Status will change to “{movePreview.taskPatch.statusName}” because the new list uses different statuses.
+                </p>
+              )}
+            </div>
+          )}
+          {moveNotice && !moveOpen && (
+            <p className="mt-1 text-xs text-emerald-700" role="status">{moveNotice}</p>
+          )}
         </div>
         {canDelete && (
           <button onClick={() => setShowDeleteConfirm(true)} className="p-2 text-red-400 hover:text-red-600 bg-white rounded-full shadow-sm border border-gray-200 transition-colors" title="Delete task">

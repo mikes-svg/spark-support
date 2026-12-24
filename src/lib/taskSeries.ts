@@ -100,6 +100,25 @@ export async function listSeries(listId?: string): Promise<TaskSeries[]> {
 }
 
 /**
+ * What each future occurrence is minted from, taken from the task that is
+ * being made recurring. Exported so a caller that mirrors the new series into
+ * local state holds the same payload that was saved, not a placeholder.
+ */
+export function seriesPayloadFromTask(task: Task): TaskSeries['payload'] {
+  return {
+    listId: task.listId,
+    spaceId: task.spaceId,
+    title: task.title,
+    description: task.description ?? '',
+    priority: task.priority ?? null,
+    assigneeIds: task.assigneeIds ?? [],
+    watcherIds: task.watcherIds ?? [],
+    tagIds: task.tagIds ?? [],
+    subtaskTemplate: (task.subtasks ?? []).map((s, i) => ({ title: s.title, order: s.order ?? i * 100 })),
+  };
+}
+
+/**
  * Turn an existing task into a recurring one.
  *
  * The task keeps its identity and becomes the first occurrence — it is not
@@ -114,17 +133,7 @@ export async function makeTaskRecurring(
   const database = getDb();
   const ref = await addDoc(collection(database, TASK_SERIES), {
     name: task.title,
-    payload: {
-      listId: task.listId,
-      spaceId: task.spaceId,
-      title: task.title,
-      description: task.description ?? '',
-      priority: task.priority ?? null,
-      assigneeIds: task.assigneeIds ?? [],
-      watcherIds: task.watcherIds ?? [],
-      tagIds: task.tagIds ?? [],
-      subtaskTemplate: (task.subtasks ?? []).map((s, i) => ({ title: s.title, order: s.order ?? i * 100 })),
-    },
+    payload: seriesPayloadFromTask(task),
     ...settings,
     creatorId,
     createdAt: serverTimestamp(),
@@ -141,10 +150,45 @@ export async function makeTaskRecurring(
   return ref.id;
 }
 
-/** Change the schedule on an existing series. */
+/** Every key of SeriesSettings; the Record type fails to compile if one is missing or extra. */
+const SERIES_SETTINGS_KEYS = Object.keys({
+  recurrence: true,
+  trigger: true,
+  skipWeekends: true,
+  weekendShift: true,
+  startOffsetDays: true,
+  copyOnRecur: true,
+  missedPolicy: true,
+  resetStatusTo: true,
+  endDate: true,
+  occurrenceLimit: true,
+  active: true,
+  timezone: true,
+} satisfies Record<keyof SeriesSettings, true>) as (keyof SeriesSettings)[];
+
+/**
+ * Only the schedule settings out of whatever a caller hands over.
+ *
+ * RecurrenceEditor emits the whole series object it was given, so a schedule
+ * edit used to arrive carrying `payload`, `name`, `creatorId`, `id` and the
+ * timestamps too — and writing those back replaced the saved payload with the
+ * page's stale copy. Anything that is not a schedule setting is dropped here.
+ */
+export function seriesSettingsPatch(input: object): Partial<SeriesSettings> {
+  const source = input as Record<string, unknown>;
+  const patch: Record<string, unknown> = {};
+  for (const key of SERIES_SETTINGS_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(source, key) && source[key] !== undefined) {
+      patch[key] = source[key];
+    }
+  }
+  return patch as Partial<SeriesSettings>;
+}
+
+/** Change the schedule on an existing series. Never writes payload or identity fields. */
 export async function updateSeries(seriesId: string, settings: Partial<SeriesSettings>): Promise<void> {
   await updateDoc(doc(getDb(), TASK_SERIES, seriesId), {
-    ...settings,
+    ...seriesSettingsPatch(settings),
     updatedAt: serverTimestamp(),
   });
 }
