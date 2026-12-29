@@ -1,5 +1,6 @@
 import { Bell, Menu } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { AppSwitcher } from './AppSwitcher';
 
 interface HeaderProps {
   title: string;
@@ -24,6 +25,7 @@ export function Header({ title, onMenuClick }: HeaderProps) {
           </h1>
         </div>
         <div className="flex items-center gap-4">
+          <AppSwitcher />
           <button
             type="button"
             aria-label="View notifications"
