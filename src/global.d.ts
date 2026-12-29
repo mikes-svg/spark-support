@@ -15,4 +15,6 @@ interface ImportMetaEnv {
   readonly VITE_ADMIN_EMAILS: string;
   /** QA-harness only; honoured solely by the dev server. See .env.e2e. */
   readonly VITE_E2E_AUTH: string;
+  /** Optional override for the Spark Central app switcher script URL. */
+  readonly VITE_SPARK_SWITCHER_URL?: string;
 }
